@@ -296,6 +296,8 @@ fn lyric_block(app: &App, pos: u64) -> Node {
             lyrics::Status::Ready(lyrics::lrclib::Found::Instrumental) => status(tr("♪ Instrumental", "♪ Instrumental")),
             lyrics::Status::Loading => status(tr("Mencari lirik…", "Looking for lyrics…")),
             lyrics::Status::Failed => status(tr("Lirik tidak bisa dimuat", "Couldn't load lyrics")),
+            // Lyrics switched off: say where to turn them on, instead of "no lyrics" for every song.
+            lyrics::Status::Off if !app.config().media.lyrics => status(tr("Lirik dimatikan. Nyalakan di Pengaturan → Musik & lirik.", "Lyrics are off. Turn them on in Settings → Musik & lirik.")),
             _ => status(tr("Lirik tidak tersedia", "No synced lyrics")),
         }
     };

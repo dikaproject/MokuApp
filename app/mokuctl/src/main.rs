@@ -562,7 +562,7 @@ mod tests {
     #[test]
     fn update_output_in_words() {
         use moku_core::ipc::{UpdateFailure, UpdateState};
-        let st = |state, version: Option<&str>, error, progress| UpdateStatus { state, current: "0.3.1".into(), version: version.map(Into::into), error, progress, checked_at: None };
+        let st = |state, version: Option<&str>, error, progress| UpdateStatus { state, current: "0.3.1".into(), version: version.map(Into::into), error, progress, size: None, checked_at: None };
         let req = Request::Update { action: UpdateAction::Status };
         let line = |s: UpdateStatus| render(&req, &Response::Update { status: s }, false).0.unwrap();
         assert_eq!(line(st(UpdateState::Available, Some("0.3.2"), None, None)), "available 0.3.2 (running 0.3.1)");

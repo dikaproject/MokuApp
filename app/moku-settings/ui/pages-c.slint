@@ -2,8 +2,6 @@ import { Cfg } from "cfg.slint";
 import { Theme } from "theme.slint";
 import { Page, Card, Setting, ToggleSetting, Toggle, Segmented, SectionLabel, Btn, Field, Stepper, Glyph, IconTile, Kbd } from "widgets.slint";
 import { UpdateSection } from "pages-i.slint";
-import { LauncherSettings } from "pages-k.slint";
-import { OcrSettings } from "pages-l.slint";
 
 // ---------------------------------------------------------------- Pintasan
 
@@ -35,15 +33,33 @@ export component PintasanPage inherits Page {
             }
         }
     }
+
+    SectionLabel { text: "Quick Look"; }
+    Card {
+        ToggleSetting {
+            first: true;
+            title: "Quick Look";
+            subtitle: "Pilih file atau folder di File Explorer, tekan tombol pintas, dan lihat isinya di island tanpa membukanya";
+            checked: Cfg.f.quicklook-enabled;
+            toggled(v) => { Cfg.f.quicklook-enabled = v; Cfg.commit(); }
+        }
+        Setting {
+            title: "Buka Quick Look";
+            subtitle: Cfg.problems.quicklook-hotkey != "" ? Cfg.problems.quicklook-hotkey : "Bawaan Ctrl+Alt+Space. Tekan lagi, Esc, atau Spasi untuk menutup";
+            Field {
+                width: 200px;
+                text: Cfg.f.quicklook-hotkey;
+                invalid: Cfg.problems.quicklook-hotkey != "";
+                edited(t) => { Cfg.f.quicklook-hotkey = t; Cfg.commit(); }
+            }
+        }
+    }
     Text {
         text: "Tombol pintas baru dipakai setelah island memuat ulang pengaturan (beberapa detik). Nilai yang tidak valid tidak disimpan.";
         font-size: Theme.fs-small;
         color: Theme.text3;
         wrap: word-wrap;
     }
-
-    LauncherSettings { }
-    OcrSettings { }
 
     SectionLabel { text: "Gestur di pil"; }
     Card {
@@ -61,9 +77,9 @@ export component PintasanPage inherits Page {
 
 // ---------------------------------------------------------------- Plugin
 
-export component PluginPage inherits Page {
-    title: "Plugin";
-    subtitle: "Hubungkan skrip dan agen coding ke island lewat mokuctl.";
+// The mokuctl side of the coding agents: shown on the "Agen coding" page.
+export component PluginSections inherits VerticalLayout {
+    spacing: 8px;
 
     SectionLabel { text: "Izin AI coding"; }
     Card {
@@ -273,8 +289,8 @@ export component TentangPage inherits Page {
         }
         Setting {
             title: "Plugin dan mokuctl";
-            subtitle: "Lihat halaman Plugin untuk perintah dan hook Claude Code";
-            Btn { text: "Buka"; clicked => { Cfg.page = 7; } }
+            subtitle: "Lihat halaman Agen coding untuk perintah dan hook Claude Code";
+            Btn { text: "Buka"; clicked => { Cfg.page = 12; } }
         }
     }
     UpdateSection { }

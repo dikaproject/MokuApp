@@ -18,6 +18,23 @@ export global UpdateCfg {
     in property <bool> can-check: false;
     in property <bool> can-install: false;
     in property <float> progress: -1;
+    // The banner above every page (update_page.rs `banner_for`): there when a newer Moku is on offer,
+    // downloading, installing, or an update failed.
+    in property <bool> banner-visible: false;
+    in property <string> banner-title;
+    in property <string> banner-detail;
+    // The one button's text ("" = none), and whether it installs (otherwise it checks again).
+    in property <string> banner-action;
+    in property <bool> banner-installs: true;
+    in property <string> banner-version;
+    in property <bool> banner-problem: false;
+    in property <bool> banner-dismissible: false;
+    // Download fraction, -1 = no bar.
+    in property <float> banner-progress: -1;
+    // "Tutup" pressed: hidden until the window is opened again (offers and failures only).
+    in-out property <bool> banner-dismissed: false;
+    // "Lihat yang baru": open the release notes of this version.
+    callback open-notes(string);
     callback set-check(bool);
     // The page was opened: read the island's status once.
     callback shown();

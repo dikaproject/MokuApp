@@ -239,6 +239,13 @@ fn on_event(app: &mut App, ev: &AppEvent) {
 
 // ---- open / close ------------------------------------------------------------------------------
 
+/// Open the launcher from outside (a hot corner). Does nothing while it is off or already open.
+pub fn show(app: &mut App) {
+    if !app.state::<Launcher>().open {
+        open(app);
+    }
+}
+
 fn open(app: &mut App) {
     if !app.config().launcher.enabled || app.hotkeys_released() {
         return;
@@ -853,7 +860,7 @@ fn open_settings(section: &str) -> Option<u32> {
 // ---- UI ---------------------------------------------------------------------------------------
 
 /// A small key-cap chip ("Esc", "Enter", "Alt+1").
-fn keycap(s: impl Into<String>, strong: bool) -> Node {
+pub(crate) fn keycap(s: impl Into<String>, strong: bool) -> Node {
     let t = text(s).font_size(10.5).semibold();
     let (t, bg) = if strong { (t.color(color::INK), Rgba::hex(0xffffff, 0.9)) } else { (t.tertiary(), color::FILL2) };
     row([t]).pad_xy(8.0, 0.0).h(20.0).bg(bg).capsule()
@@ -968,8 +975,8 @@ mod tests {
         for (sel, len) in [(0, 0), (0, 1), (3, 7), (6, 7)] {
             assert_eq!(window_start(sel, len, MAX_RESULTS), 0);
         }
-        // Every page of the settings app is reachable by scrolling: 12 pages, and the empty `>` lists them all.
-        assert_eq!(PAGES.len(), 12);
+        // Every page of the settings app is reachable by scrolling: 17 pages, and the empty `>` lists them all.
+        assert_eq!(PAGES.len(), 17);
         assert!(PAGES.len() > MAX_RESULTS);
     }
 

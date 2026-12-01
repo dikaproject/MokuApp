@@ -180,8 +180,29 @@ fn run_silent(args: &Args, layout: &Layout) -> i32 {
         }
         Err(e) => {
             log(&format!("failed: {e}"));
+            if args.update && !args.uninstall {
+                after_failed_update(layout, &e);
+            }
             1
         }
+    }
+}
+
+/// The island's updater started this setup and stopped the island; the update did not go through
+/// (the swap rolls back, so the old Moku is still in place). Start it again so the user is not left
+/// without one, and leave the reason in the data folder: the island reads it at start and the
+/// settings app then says the update failed (and offers "Coba lagi").
+fn after_failed_update(layout: &Layout, why: &str) {
+    let marker = layout.data_dir.join(moku_core::install::UPDATE_FAILED_MARKER);
+    if let Some(dir) = marker.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match std::fs::write(&marker, why) {
+        Ok(()) => log(&format!("wrote {}", marker.display())),
+        Err(e) => log(&format!("cannot write {}: {e}", marker.display())),
+    }
+    if layout.exe(ISLAND_EXE).is_file() && launch(layout) {
+        log("the previous Moku was started again");
     }
 }
 

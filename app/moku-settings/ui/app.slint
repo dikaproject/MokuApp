@@ -1,17 +1,19 @@
-import { Cfg } from "cfg.slint";
+import { Cfg, SearchHit } from "cfg.slint";
 import { Theme } from "theme.slint";
 import { Form, Problems } from "form.slint";
-import { Btn, Glyph, Badge } from "widgets.slint";
+import { Btn, Glyph, Page, Card, Field, Progress } from "widgets.slint";
+import { UpdateCfg } from "pages-i.slint";
 import { UmumPage, IslandPage, TampilanPage } from "pages-a.slint";
-import { FiturPage, NotifikasiPage, MokuLinkPage } from "pages-b.slint";
-import { PintasanPage, PluginPage, PrivasiPage, TentangPage } from "pages-c.slint";
+import { FiturPage, NotifikasiPage } from "pages-b.slint";
+import { MusikPage, HariIniPage, IbadahPage, FokusPage, AlatPage, SistemPage, AgenPage } from "pages-s.slint";
+import { PintasanPage, PrivasiPage, TentangPage } from "pages-c.slint";
 import { Onboarding } from "onboarding.slint";
 export { ClaudeCfg } from "pages-g.slint";
 import { CalendarCfg, CalUrl } from "pages-j.slint";
 import { PowerCfg } from "pages-h.slint";
 import { AiPage, MemoriPage } from "pages-m.slint";
 
-export { Cfg, Theme, Form, Problems, CalendarCfg, CalUrl, PowerCfg }
+export { Cfg, SearchHit, Theme, Form, Problems, CalendarCfg, CalUrl, PowerCfg }
 export { LauncherCfg } from "pages-k.slint";
 export { PlacementCfg } from "pages-o.slint";
 export { IbadahCfg } from "pages-n.slint";
@@ -21,15 +23,15 @@ export { OcrCfg } from "pages-l.slint";
 export { AiCfg, AiFact } from "pages-m.slint";
 export { PhoneCfg } from "pages-r.slint";
 
-struct NavEntry { glyph: string, label: string, soon: bool }
+// `group` (when set) starts a new group of the sidebar: a small heading above this entry.
+struct NavEntry { glyph: string, label: string, group: string }
 
 component NavItem inherits Rectangle {
     in property <string> glyph;
     in property <string> label;
     in property <bool> selected;
-    in property <bool> soon;
     callback clicked();
-    height: 36px;
+    height: 26px;
     border-radius: Theme.radius-ctl;
     // Selected: the accent wash, a 3 px bar on the left AND semibold text (not colour alone).
     background: root.selected ? Theme.accent-soft : ta.has-hover ? #ffffff10 : transparent;
@@ -55,18 +57,128 @@ component NavItem inherits Rectangle {
             text: root.label;
             font-size: Theme.fs-body;
             font-weight: root.selected ? Theme.fw-bold : Theme.fw-regular;
-            color: root.selected ? Theme.text : root.soon ? Theme.text3 : Theme.text2;
+            color: root.selected ? Theme.text : Theme.text2;
             vertical-alignment: center;
             horizontal-stretch: 1;
-        }
-        if root.soon: VerticalLayout {
-            alignment: center;
-            Badge { text: "segera"; }
         }
     }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+}
+
+// The update banner above every page: "Moku 0.4.0 tersedia" with "Lihat yang baru" and "Perbarui", a
+// progress bar while it downloads, and the reason with "Coba lagi" when an update failed. The state
+// comes from the running island (src/update_page.rs); the island itself shows nothing on its pill.
+component UpdateBanner inherits Rectangle {
+    background: transparent;
+    Rectangle {
+        x: 20px;
+        y: 12px;
+        width: parent.width - 40px;
+        height: parent.height - 16px;
+        border-radius: Theme.radius-card;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: UpdateCfg.banner-problem ? Theme.danger.with-alpha(0.55) : Theme.accent.with-alpha(0.55);
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 12px;
+            padding-top: 12px;
+            padding-bottom: UpdateCfg.banner-progress >= 0 ? 22px : 12px;
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                Glyph {
+                    g: UpdateCfg.banner-problem ? "\u{E7BA}" : UpdateCfg.banner-progress >= 0 ? "\u{E896}" : "\u{E898}";
+                    font-size: 20px;
+                    width: 24px;
+                    color: UpdateCfg.banner-problem ? Theme.danger : Theme.accent;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                spacing: 1px;
+                Text { text: UpdateCfg.banner-title; font-size: Theme.fs-body; font-weight: Theme.fw-bold; color: Theme.text; overflow: elide; }
+                Text { text: UpdateCfg.banner-detail; font-size: Theme.fs-caption; color: UpdateCfg.banner-problem ? Theme.danger : Theme.text3; overflow: elide; }
+            }
+            if UpdateCfg.banner-installs && UpdateCfg.banner-version != "": VerticalLayout {
+                alignment: center;
+                Btn { text: "Lihat yang baru"; clicked => { UpdateCfg.open-notes(UpdateCfg.banner-version); } }
+            }
+            if UpdateCfg.banner-action != "": VerticalLayout {
+                alignment: center;
+                Btn {
+                    text: UpdateCfg.banner-action;
+                    kind: "primary";
+                    clicked => {
+                        if (UpdateCfg.banner-installs) { UpdateCfg.install-now(); } else { UpdateCfg.check-now(); }
+                    }
+                }
+            }
+            if UpdateCfg.banner-dismissible: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: Theme.radius-ctl;
+                    background: close-ta.has-hover ? Theme.control : transparent;
+                    Glyph { g: "\u{E711}"; font-size: 12px; width: parent.width; height: parent.height; }
+                    close-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { UpdateCfg.banner-dismissed = true; }
+                    }
+                }
+            }
+        }
+        if UpdateCfg.banner-progress >= 0: Progress {
+            x: 16px;
+            y: parent.height - 16px;
+            width: parent.width - 32px;
+            value: UpdateCfg.banner-progress;
+        }
+    }
+}
+
+// The answers of the search box: one row per setting, with the page it lives on.
+component SearchPage inherits Page {
+    title: "Hasil untuk \"" + Cfg.query + "\"";
+    subtitle: Cfg.hits.length == 0
+        ? "Tidak ada pengaturan yang cocok. Coba kata lain, misalnya \"lirik\", \"cuaca\", atau \"pintasan\"."
+        : "Tekan satu hasil untuk membuka halamannya.";
+
+    if Cfg.hits.length > 0: Card {
+        for hit[i] in Cfg.hits: Rectangle {
+            height: 56px;
+            background: ta.has-hover ? #ffffff0a : transparent;
+            if i > 0: Rectangle {
+                y: 0;
+                height: 1px;
+                background: Theme.line;
+            }
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text { text: hit.title; font-size: Theme.fs-body; color: Theme.text; overflow: elide; }
+                    Text { text: "Halaman " + hit.detail; font-size: Theme.fs-small; color: Theme.text3; overflow: elide; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Text { text: "›"; font-size: Theme.fs-heading; color: Theme.accent; }
+                }
+            }
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Cfg.page = hit.page; Cfg.query = ""; }
+            }
+        }
     }
 }
 
@@ -109,26 +221,36 @@ export component SettingsWindow inherits Window {
     icon: @image-url("../assets/logo.png");
     default-font-family: Theme.font;
     min-width: 820px;
-    // 12 sidebar entries (36 px each, 3 px apart) plus the logo and the version line need about 570 px:
-    // 640 leaves room, so the last entry ("Tentang") is never cut off at the smallest window.
+    // 17 sidebar entries in 4 groups: the list scrolls inside the sidebar when the window is short,
+    // so the last entry ("Tentang") is always reachable.
     min-height: 640px;
     preferred-width: 1000px;
-    preferred-height: 700px;
+    preferred-height: 760px;
     background: Theme.bg;
 
+    // Room the update banner takes above the pages (0 = no banner, or the user closed it).
+    property <length> banner-h: UpdateCfg.banner-visible && !(UpdateCfg.banner-dismissible && UpdateCfg.banner-dismissed)
+        ? (UpdateCfg.banner-progress >= 0 ? 84px : 76px) : 0px;
+
+    // The order is the page number (Cfg.page, `SECTIONS` in main.rs, the launcher's list of pages).
     property <[NavEntry]> nav: [
-        { glyph: "\u{E9E9}", label: "Umum" },
+        { glyph: "\u{E9E9}", label: "Umum", group: "Dasar" },
         { glyph: "\u{E7F4}", label: "Island" },
         { glyph: "\u{E790}", label: "Tampilan" },
-        { glyph: "\u{E71D}", label: "Fitur" },
-        { glyph: "\u{EA8F}", label: "Notifikasi" },
-        { glyph: "\u{E8EA}", label: "Moku Link", soon: true },
         { glyph: "\u{E765}", label: "Pintasan" },
-        { glyph: "\u{E943}", label: "Plugin" },
+        { glyph: "\u{E71D}", label: "Semua fitur", group: "Fitur" },
+        { glyph: "\u{EC4F}", label: "Musik & lirik" },
+        { glyph: "\u{E787}", label: "Hari ini" },
+        { glyph: "\u{E708}", label: "Ibadah" },
+        { glyph: "\u{E823}", label: "Fokus & pengingat" },
+        { glyph: "\u{E722}", label: "Alat" },
+        { glyph: "\u{E9D9}", label: "Sistem" },
+        { glyph: "\u{EA8F}", label: "Notifikasi" },
+        { glyph: "\u{E943}", label: "Agen coding" },
+        { glyph: "\u{E8BD}", label: "Tanya AI", group: "AI & privasi" },
+        { glyph: "\u{E81C}", label: "Memori" },
         { glyph: "\u{E72E}", label: "Privasi" },
-        { glyph: "\u{E8BD}", label: "Tanya AI" },
-        { glyph: "\u{E81C}", label: "Memori & Privasi" },
-        { glyph: "\u{E946}", label: "Tentang" },
+        { glyph: "\u{E946}", label: "Tentang", group: "Lainnya" },
     ];
 
     Rectangle {
@@ -160,14 +282,36 @@ export component SettingsWindow inherits Window {
                     }
                     Text { text: "Moku"; font-size: Theme.fs-heading; font-weight: Theme.fw-bold; color: Theme.text; vertical-alignment: center; }
                 }
-                for item[i] in root.nav: NavItem {
-                    glyph: item.glyph;
-                    label: item.label;
-                    soon: item.soon;
-                    selected: Cfg.page == i;
-                    clicked => { Cfg.page = i; }
+                Field {
+                    width: 192px;
+                    height: 30px;
+                    placeholder: "Cari pengaturan";
+                    text <=> Cfg.query;
+                    edited(t) => { Cfg.search(t); }
                 }
-                Rectangle { vertical-stretch: 1; }
+                Rectangle { height: 6px; }
+                Flickable {
+                    vertical-stretch: 1;
+                    content-height: navcol.preferred-height;
+                    navcol := VerticalLayout {
+                        spacing: 0px;
+                        for item[i] in root.nav: VerticalLayout {
+                            spacing: 0px;
+                            if item.group != "": HorizontalLayout {
+                                padding-left: 12px;
+                                padding-top: i == 0 ? 0px : 10px;
+                                padding-bottom: 3px;
+                                Text { text: item.group; font-size: Theme.fs-caption; font-weight: Theme.fw-bold; color: Theme.text3; }
+                            }
+                            NavItem {
+                                glyph: item.glyph;
+                                label: item.label;
+                                selected: Cfg.page == i;
+                                clicked => { Cfg.page = i; Cfg.query = ""; }
+                            }
+                        }
+                    }
+                }
                 HorizontalLayout {
                     spacing: 8px;
                     padding-left: 8px;
@@ -180,23 +324,39 @@ export component SettingsWindow inherits Window {
             }
         }
 
+        // ---------------------------------------------------------- update banner
+        if root.banner-h > 0: UpdateBanner {
+            x: 224px;
+            y: 0;
+            width: root.width - 224px;
+            height: root.banner-h;
+        }
+
         // ---------------------------------------------------------- pages
         Rectangle {
             x: 224px;
+            y: root.banner-h;
             width: root.width - 224px;
+            height: root.height - root.banner-h;
+            if Cfg.query != "": SearchPage { }
             for e in [Cfg.epoch]: Rectangle {
-                if Cfg.page == 0: UmumPage { }
-                if Cfg.page == 1: IslandPage { }
-                if Cfg.page == 2: TampilanPage { }
-                if Cfg.page == 3: FiturPage { }
-                if Cfg.page == 4: NotifikasiPage { }
-                if Cfg.page == 5: MokuLinkPage { }
-                if Cfg.page == 6: PintasanPage { }
-                if Cfg.page == 7: PluginPage { }
-                if Cfg.page == 8: PrivasiPage { }
-                if Cfg.page == 9: AiPage { }
-                if Cfg.page == 10: MemoriPage { }
-                if Cfg.page == 11: TentangPage { }
+                if Cfg.query == "" && Cfg.page == 0: UmumPage { }
+                if Cfg.query == "" && Cfg.page == 1: IslandPage { }
+                if Cfg.query == "" && Cfg.page == 2: TampilanPage { }
+                if Cfg.query == "" && Cfg.page == 3: PintasanPage { }
+                if Cfg.query == "" && Cfg.page == 4: FiturPage { }
+                if Cfg.query == "" && Cfg.page == 5: MusikPage { }
+                if Cfg.query == "" && Cfg.page == 6: HariIniPage { }
+                if Cfg.query == "" && Cfg.page == 7: IbadahPage { }
+                if Cfg.query == "" && Cfg.page == 8: FokusPage { }
+                if Cfg.query == "" && Cfg.page == 9: AlatPage { }
+                if Cfg.query == "" && Cfg.page == 10: SistemPage { }
+                if Cfg.query == "" && Cfg.page == 11: NotifikasiPage { }
+                if Cfg.query == "" && Cfg.page == 12: AgenPage { }
+                if Cfg.query == "" && Cfg.page == 13: AiPage { }
+                if Cfg.query == "" && Cfg.page == 14: MemoriPage { }
+                if Cfg.query == "" && Cfg.page == 15: PrivasiPage { }
+                if Cfg.query == "" && Cfg.page == 16: TentangPage { }
             }
         }
     }

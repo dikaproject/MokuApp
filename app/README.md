@@ -28,16 +28,21 @@ Moku sends over the network, the [privacy policy](../PRIVACY.md).
   Deleting data removes Moku's own files only (see "Configuration and data"), never other things
   that happen to be in that folder, and only in a folder carrying the `.moku-data` marker).
 - Portable: `Moku-<version>-portable.zip` has the same three exes; unzip anywhere and run
-  `moku.exe` (no shortcut, no updater install; the update pill opens the release page instead).
-- Updates: Moku checks GitHub once a day and shows "Moku x.y.z tersedia" with "Perbarui". The
-  downloaded installer is only run when its SHA-256 matches the release's `.sha256` **and** the
+  `moku.exe` (no shortcut, no updater install; the banner's "Perbarui" opens the release page instead).
+- Updates: Moku checks GitHub once a day. The island shows **nothing** about it (no pill): when you
+  open the settings, a banner across the top of every page says "Moku x.y.z tersedia" with "Lihat
+  yang baru" (the release notes) and "Perbarui", then shows the download with a progress bar
+  (MB and %), and installs and restarts Moku by itself (per user, no administrator prompt). A
+  broken download is retried twice; when it still fails, or the installer fails (the old Moku is
+  started again), the banner says why and offers "Coba lagi". The downloaded installer is only run when its SHA-256 matches the release's `.sha256` **and** the
   release's `moku-setup.exe.sig` is a valid ECDSA P-256 signature of that digest by the key built
   into Moku; a release without a signature is never offered. Turn it off in Settings → Tentang →
   "Periksa pembaruan otomatis" (the switch is greyed out in a build that has no repository or
   signing key set: "Belum aktif di build ini"). You can also check by hand: Settings → Tentang →
   "Pembaruan" has "Periksa sekarang" (the same single request, made now, also while the automatic
   check is off) and, when a newer release is on offer, "Perbarui sekarang" (the same install as the
-  pill's "Perbarui", with its progress). The settings app only asks the running island (named pipe,
+  banner's "Perbarui"). When the settings open and the island has not checked yet, they ask it to
+  check (only while the automatic check is on). The settings app only asks the running island (named pipe,
   `Request::Update`); the island does the work, and `mokuctl update [status|check|install]` does
   the same from a terminal. With no island running the page says so and the buttons are off.
   The installer swaps the program folder in as a whole; it waits up to 30 s for Moku to let go of
@@ -80,7 +85,7 @@ The panel's tabs, in order:
 
 | Tab | What it does |
 |---|---|
-| Musik | Current media session (any player that uses Windows media controls): art, title, timeline, play/pause/next/prev, synced lyrics from LRCLIB (the sung line lights up **word by word**, like karaoke, drawn by the compositor so it costs no CPU; the timing is estimated when the lyrics have no word data, and used as is when they do; Settings → Fitur → "Sorot lirik per kata"; it is a plain bright line when animations are reduced or off), live bars in the pill. Volume pill on volume changes. Under the lyrics a caption says **which LRCLIB entry** they are ("Lirik: Artist – Title"; "(pilihanmu)" when it is your choice), and a quiet row of buttons corrects a wrong one: **"Bukan lagu ini"** moves to the next candidate (then "Lirik tidak tersedia" and "Coba lagi dari awal"), **−0,5 s / +0,5 s** shift the lyrics for this song (±5 s, on top of the file's own offset; the word highlight follows), and **Genius / Musixmatch** open a search page in your own browser (Moku fetches nothing from those sites). A lyric is only shown by itself when it is certainly the right song: the same artist, the same title (not a longer one that contains it) and, when the player reports a length, a length within 3 s (5 s when artist and title are exact); otherwise "Lirik tidak tersedia" (better none than wrong). What you chose is remembered per song, on this PC only (`lyrics-choices.json`). |
+| Musik | Current media session (any player that uses Windows media controls): art, title, timeline, play/pause/next/prev, synced lyrics from LRCLIB (the sung line lights up **word by word**, like karaoke, drawn by the compositor so it costs no CPU; the timing is estimated when the lyrics have no word data, and used as is when they do; Settings → Musik & lirik → "Sorot lirik per kata"; it is a plain bright line when animations are reduced or off), live bars in the pill. Volume pill on volume changes. Under the lyrics a caption says **which LRCLIB entry** they are ("Lirik: Artist – Title"; "(pilihanmu)" when it is your choice), and a quiet row of buttons corrects a wrong one: **"Bukan lagu ini"** moves to the next candidate (then "Lirik tidak tersedia" and "Coba lagi dari awal"), **−0,5 s / +0,5 s** shift the lyrics for this song (±5 s, on top of the file's own offset; the word highlight follows), and **Genius / Musixmatch** open a search page in your own browser (Moku fetches nothing from those sites). A lyric is only shown by itself when it is certainly the right song: the same artist, the same title (not a longer one that contains it) and, when the player reports a length, a length within 3 s (5 s when artist and title are exact); otherwise "Lirik tidak tersedia" (better none than wrong). What you chose is remembered per song, on this PC only (`lyrics-choices.json`). |
 | Hari ini | Date and week strip, today's agenda from your iCal (`.ics`) calendars (Google "secret address", Outlook "publish", any `.ics`; repeating events, time zones and Meet / Zoom / Teams "Gabung" buttons), a local to-do list you add to, edit and delete in the panel (with a due time that raises a reminder: see "To-do with a time"), Indonesian public holidays and cuti bersama (with a "Besok libur" pill the evening before), weather from Open-Meteo for the configured city, rain heads-up, small chips for an exchange rate and the air quality, and the latest BMKG earthquake and weather warnings (credit "Sumber: BMKG"). |
 | Sehat | Drink-water and eye-break reminders, prayer times (Kemenag RI or Malaysia JAKIM angles), the Hijri date (also in the Hari ini header; Kemenag's published month starts from 1 Muharram 1447 to 1 Muharram 1449 H, embedded as data with their sources in `features/hijri.rs`, the tabular calendar outside that range, and a -2..+2 day correction on top for regional differences), and the Ramadan pack: imsak and buka puasa countdown ring in the island (prominent in the last 30 minutes), "Selamat berbuka" at Maghrib, opt-in puasa sunnah reminders (Senin-Kamis, Ayyamul Bidh, Arafah, Tasu'a and Asyura) and an optional adzan sound at prayer time (a generated chime or your own file; your media is paused first and only what Moku paused is resumed; no recording ships with Moku). Off by default. |
 | Kontrol | Six tiles, three and three: Wi-Fi, Bluetooth (names a connected headset and its battery, tinted when on or connected), Jangan ganggu, Mode gelap, Tetap menyala, Mode rapat; volume and brightness sliders, output device, and the per-app volume mixer (chip "Mixer per aplikasi": a slider and a mute button for every app that is playing sound). |
@@ -222,7 +227,7 @@ nothing is installed by Moku.
 
 ## Launcher
 
-`Alt+Space` (configurable in Settings → Pintasan → Peluncur, or `[launcher] hotkey` in `config.toml`)
+`Alt+Space` (configurable in Settings → Alat → Peluncur, or `[launcher] hotkey` in `config.toml`)
 turns the island into a search field with up to seven results; Esc, a click elsewhere or the hotkey
 again closes it, ↑/↓ select, Enter runs, `Alt+1`–`Alt+7` run a row directly.
 
@@ -475,7 +480,7 @@ sheet and shows the island for as long as it is open.
   (`moku_core::release::REPO`) and the signing key's public half
   (`moku_core::release::UPDATE_PUBLIC_KEY`) set. No telemetry, no accounts. The launcher's helper
   process makes no network calls.
-- Network, Hari ini (v0.3). Each request goes out only while its switch is on (Settings → Fitur), over
+- Network, Hari ini (v0.3). Each request goes out only while its switch is on (Settings → Hari ini, Alat or Sistem, by feature), over
   HTTPS, to the one host named here; no account, no key, no cookie, and nothing about you in it except what
   is in the address (the city's coordinates for the air quality):
   - `https://calendar.google.com/calendar/ical/id.indonesian%23holiday%40group.v.calendar.google.com/public/basic.ics`:
@@ -493,7 +498,7 @@ sheet and shows the island for as long as it is open.
   - The city is turned into coordinates once with Open-Meteo's geocoding (the same call the weather makes),
     also when only the quake distance or the air quality needs it.
   Nothing is logged but error text.
-- Network, calendar: the iCal (`.ics`) addresses you paste in Settings → Fitur → Kalender,
+- Network, calendar: the iCal (`.ics`) addresses you paste in Settings → Hari ini → Kalender,
   and nothing else, every 15 minutes, only while the calendar is on (it is off by default and
   needs an address). Only `https:` / `webcal:` addresses and local files on a drive letter are
   accepted, never plain `http:` and never a network (`\\server\share`) path, which would make Windows
@@ -520,7 +525,7 @@ sheet and shows the island for as long as it is open.
 - Network, phone transfer (v0.3): while you have a "Kirim ke HP" / "Terima dari HP" transfer open
   (and only then), Moku **listens** with a temporary HTTP server on your Wi-Fi / LAN address, on
   a random port, for at most 10 minutes (see "Kirim ke HP"). It makes no outgoing connection for it.
-  Plain HTTP, one device, one-time 128-bit token, your approval first. With Settings → Fitur →
+  Plain HTTP, one device, one-time 128-bit token, your approval first. With Settings → Alat →
   "Kirim ke HP" off, or no transfer open, nothing listens. Windows asks about its Firewall the first
   time; choose Private networks.
 - Downloads: the Downloads folder is watched for file names only (`.crdownload`, `.part`,

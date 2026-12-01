@@ -9,30 +9,37 @@
 //!   at most one check a day (`update.json` in the data folder keeps the time of the last one;
 //!   a failed check retries after 6 h). The only request is
 //!   `GET https://api.github.com/repos/<REPO>/releases/latest`.
-//! * **Pill**: a newer semver shows "Moku x.y.z tersedia" with "Perbarui" (and a close button;
-//!   the next daily check offers it again).
+//! * **No pill.** The island never shows an update on the pill (it used to, and it was the
+//!   buggiest part of the feature). The offer is kept in memory; the settings app asks for it over
+//!   the pipe when it opens and shows a banner at the top of its window ("Moku x.y.z tersedia",
+//!   "Lihat yang baru", "Perbarui") with a progress bar while it downloads.
 //! * **Perbarui**: downloads `moku-setup.exe.sha256`, `moku-setup.exe.sig` and `moku-setup.exe`
 //!   from the release (HTTPS, allowlisted hosts only, redirects checked: `fetch.rs`) into
-//!   `%TEMP%\moku-update\`. The installer is only ever run when **both** hold: its SHA-256 (hashed
-//!   while downloading and again from disk with writes denied, Windows CNG, `sha256.rs`) equals the
-//!   `.sha256` file, and the `.sig` file is a valid ECDSA P-256 signature of that digest by the key
-//!   built into the program (`sig.rs`: the checksum alone only proves the download is intact, the
-//!   signature proves who made it). A release without a signature is never offered. The installer
-//!   is started with `/S /update`; it stops this island, swaps the program folder and starts the
-//!   new one. A failed check deletes the file, logs it and shows "Pembaruan gagal". A copy of Moku
-//!   that does not run from the install folder (portable zip, dev build) opens the release page
-//!   instead.
+//!   `%TEMP%\moku-update\`. A dropped connection is retried twice (a few seconds apart) before the
+//!   download counts as failed. The installer is only ever run when **both** hold: its SHA-256
+//!   (hashed while downloading and again from disk with writes denied, Windows CNG, `sha256.rs`)
+//!   equals the `.sha256` file, and the `.sig` file is a valid ECDSA P-256 signature of that digest
+//!   by the key built into the program (`sig.rs`: the checksum alone only proves the download is
+//!   intact, the signature proves who made it). A release without a signature is never offered.
+//!   The installer is started with `/S /update`; it stops this island, swaps the program folder
+//!   and starts the new one. **When anything fails the offer stays** and the status says why in a
+//!   few fixed words ([`UpdateFailure`]: no connection, broken download, failed security check,
+//!   install failed), so the banner can offer "Coba lagi". If the installer itself fails after it
+//!   stopped the island it starts the old Moku again and leaves `update-failed.txt` in the data
+//!   folder; the next start reads it ([`take_install_failure`]) and the status reports the failed
+//!   install. A copy of Moku that does not run from the install folder (portable zip, dev build)
+//!   opens the release page instead.
 //!
-//! **Manual check** (Settings → Tentang "Periksa sekarang", `mokuctl update check`): the same one
-//! request, made now, also while "Periksa pembaruan otomatis" is off (the user asked), and only
-//! when the updater is built in. A successful manual check is stamped like the daily one (the
-//! next automatic check comes a day later); a failed one leaves the stamp alone. The result is a
-//! short pill ("Moku sudah terbaru (x.y.z)", the usual offer pill, or "Gagal memeriksa
-//! pembaruan" with a few words of why) and is kept in the status the settings app reads over the
-//! pipe (`Request::Update`): `status`, `check`, `install` (the same install as the pill's
-//! "Perbarui"). The settings app polls `status` only while a check or download is under way.
+//! **Manual check** (Settings → Tentang "Periksa sekarang", `mokuctl update check`; the settings
+//! app also does one when it opens and no check has run yet, while "Periksa pembaruan otomatis" is
+//! on): the same one request, made now, also while the automatic check is off when the user asked,
+//! and only when the updater is built in. A successful manual check is stamped like the daily one
+//! (the next automatic check comes a day later); a failed one leaves the stamp alone. The result is
+//! kept in the status the settings app reads over the pipe (`Request::Update`): `status`, `check`,
+//! `install` (the banner's "Perbarui"). The settings app polls `status` only while a check or
+//! download is under way.
 //!
-//! Test hooks (`MOKU_DEBUG=1`): `update.sample` shows the pill for a fake 9.9.9;
+//! Test hooks (`MOKU_DEBUG=1`): `update.sample` offers a fake 9.9.9;
 //! `update.debug_feed:<path>` runs the "is it newer" step on a local release JSON file.
 
 mod fetch;
@@ -47,18 +54,11 @@ use moku_core::ipc::{Request, Response, UpdateAction, UpdateFailure, UpdateState
 use moku_core::release::{self, Release};
 use serde::{Deserialize, Serialize};
 
-use crate::activity::{Activity, priority};
-use crate::app::{App, Redraw, Ui};
-use crate::i18n::{tr, tr_s};
+use crate::app::{App, Ui};
 use crate::ipc_server::Reply;
 use crate::registry::*;
 use crate::services::ServiceCtx;
-use crate::ui::*;
 
-const PILL_ID: &str = "update.available";
-const NEWS_ID: &str = "update.news";
-/// How long the offer outranks other activities when it first appears.
-const NEWS_SECS: f32 = 12.0;
 const DAY: u64 = 24 * 60 * 60;
 /// After a failed check, try again this much later (instead of a day).
 const RETRY_AFTER: u64 = 6 * 60 * 60;
@@ -66,15 +66,18 @@ const RETRY_AFTER: u64 = 6 * 60 * 60;
 const MAX_SLEEP: u64 = 6 * 60 * 60;
 /// Largest installer accepted.
 const MAX_SETUP_BYTES: u64 = 256 * 1024 * 1024;
-const FAIL_SECS: f32 = 8.0;
-/// How long "Moku sudah terbaru" / "Gagal memeriksa pembaruan" stay after a manual check.
-const RESULT_SECS: f32 = 5.0;
+/// A download that broke off is started again this many times, with these waits in between.
+const DOWNLOAD_RETRIES: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(8)];
+/// What the installer leaves in the data folder when an update failed after it stopped the island.
+const FAILED_MARKER: &str = moku_core::install::UPDATE_FAILED_MARKER;
 
 #[derive(Default)]
 struct UpdateState {
-    /// The newer release on offer (the pill is shown while this is `Some`).
+    /// The newer release on offer (kept until it is installed or a check says it is gone).
     offer: Option<Release>,
     phase: Phase,
+    /// The last install of `offer` failed, and why (the offer stays so it can be tried again).
+    install_error: Option<UpdateFailure>,
     /// A manual check is running.
     checking: bool,
     /// How the last check (or install) ended and when (Unix seconds), since the island started.
@@ -108,6 +111,12 @@ pub fn register(r: &mut Registry) {
 }
 
 fn on_start(app: &mut App) {
+    if let Some(why) = take_install_failure(&moku_core::paths::data_file(FAILED_MARKER)) {
+        // The installer of the last update failed (it started this Moku again): say so in the
+        // status. There is no offer yet; the next check finds the release again.
+        crate::log_warn!("update: the last install failed: {why}");
+        app.state_mut::<UpdateState>().last = Some((unix_now(), Last::Failed(UpdateFailure::Install)));
+    }
     if app.config().update.check {
         if release::is_placeholder(release::REPO) {
             crate::log_info!("update: repository is still the placeholder {:?}; the updater is off", release::REPO);
@@ -117,7 +126,15 @@ fn on_start(app: &mut App) {
     }
 }
 
-// ------------------------------------------------------------------------------------- pill
+/// The reason the installer left in `path` when an update failed (and delete the file), or `None`
+/// when there is no such file. One line, trimmed; only logged, never shown or sent anywhere.
+fn take_install_failure(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let _ = std::fs::remove_file(path);
+    Some(text.lines().next().unwrap_or("").trim().chars().take(300).collect())
+}
+
+// ------------------------------------------------------------------------------------ offer
 
 fn show_offer(app: &mut App, rel: Release) {
     crate::log_info!("update: Moku {} is available (running {})", rel.version, moku_core::VERSION);
@@ -125,51 +142,26 @@ fn show_offer(app: &mut App, rel: Release) {
     if st.phase != Phase::Offer {
         return; // a download for an earlier offer is under way
     }
+    // A different release than the one that failed: that failure is not about this one.
+    if st.offer.as_ref().is_some_and(|o| o.tag != rel.tag) {
+        st.install_error = None;
+    }
     st.offer = Some(rel);
-    // News first: a notification-level pill for a few seconds (above music), then it stays as a
-    // low-priority persistent activity (the split bubble while something else plays).
-    app.alert(NEWS_ID, priority::NOTIFICATION, NEWS_SECS, update_pill);
-    app.set_activity(Activity::persistent(PILL_ID, priority::HEADS_UP, update_pill));
 }
 
 fn clear_offer(app: &mut App) {
-    app.state_mut::<UpdateState>().offer = None;
-    app.clear_activity(NEWS_ID);
-    app.clear_activity(PILL_ID);
+    let st = app.state_mut::<UpdateState>();
+    st.offer = None;
+    st.install_error = None;
 }
 
-fn update_pill(app: &App) -> Node {
-    let st = app.state::<UpdateState>();
-    let Some(rel) = &st.offer else { return pill([]) };
-    let v = rel.version.to_string();
-    match st.phase {
-        Phase::Offer => pill([
-            icon(icons::DOWNLOAD).color(app.base_accent()),
-            text(tr_s(format!("Moku {v} tersedia"), format!("Moku {v} available"))).semibold(),
-            button_primary(tr("Perbarui", "Update"), "update.install"),
-            icon_button(icons::CLOSE, "update.dismiss").name(tr("Nanti", "Later")),
-        ]),
-        Phase::Downloading(got, total) => {
-            let frac = if total > 0 { (got as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
-            pill([
-                icon(icons::DOWNLOAD).color(app.base_accent()),
-                text(tr_s(format!("Mengunduh Moku {v}…"), format!("Downloading Moku {v}…"))).semibold(),
-                progress(frac).w(90.0).color(app.base_accent()),
-            ])
-        }
-        Phase::Installing => pill([icon(icons::SYNC).color(app.base_accent()), text(tr("Memasang pembaruan…", "Installing the update…")).semibold()]),
-    }
-}
-
-fn fail(app: &mut App, why: &str) {
+/// An install did not go through: log why, keep the offer, remember the reason for the status.
+fn fail(app: &mut App, why: &str, kind: UpdateFailure) {
     crate::log_error!("update: {why}");
     let st = app.state_mut::<UpdateState>();
     st.phase = Phase::Offer;
-    st.last = Some((unix_now(), Last::Failed(UpdateFailure::Install)));
-    clear_offer(app);
-    app.alert("update.failed", priority::WARNING, FAIL_SECS, |_| {
-        pill([icon(icons::WARNING).color(color::ORANGE), text(tr("Pembaruan gagal", "Update failed")).semibold(), caption(tr("lihat log", "see the log"))])
-    });
+    st.install_error = Some(kind);
+    st.last = Some((unix_now(), Last::Failed(kind)));
 }
 
 // ------------------------------------------------------------------------------------ actions
@@ -180,12 +172,6 @@ fn on_action(app: &mut App, ev: &ActionEvent) {
     }
     match ev.name() {
         "install" => install(app),
-        "dismiss" => {
-            let st = app.state_mut::<UpdateState>();
-            if st.phase == Phase::Offer {
-                clear_offer(app);
-            }
-        }
         "sample" => {
             let rel = Release {
                 tag: "v9.9.9".into(),
@@ -220,31 +206,29 @@ fn install(app: &mut App) {
         return;
     }
     if !release::updater_built_in(release::REPO, release::UPDATE_PUBLIC_KEY) {
-        fail(app, "this build has no release repository or no signing key set; nothing to download");
+        fail(app, "this build has no release repository or no signing key set; nothing to download", UpdateFailure::Other);
         return;
     }
     let layout = moku_core::install::Layout::from_env();
     let installed = std::env::current_exe().is_ok_and(|exe| moku_core::install::path_is_within(&exe, &layout.install_dir));
     if !installed {
-        // Portable or development copy: let the user pick it up from the release page.
+        // Portable or development copy: let the user pick it up from the release page. The offer
+        // stays (the banner keeps saying a newer Moku exists).
         crate::log_info!("update: not running from {}; opening the release page", layout.install_dir.display());
-        clear_offer(app);
         if rel.html_url.starts_with("https://github.com/") && release::is_allowed_url(&rel.html_url) {
             let url = rel.html_url.clone();
             app.run_outside(move || open_url(&url));
         }
         return;
     }
-    app.state_mut::<UpdateState>().phase = Phase::Downloading(0, rel.setup_size);
-    app.request_redraw(Redraw::Pill);
+    let st = app.state_mut::<UpdateState>();
+    st.phase = Phase::Downloading(0, rel.setup_size);
+    st.install_error = None;
     std::thread::spawn(move || {
         let r = download_verify_run(&rel);
         Ui::post(move |app| match r {
-            Ok(()) => {
-                app.state_mut::<UpdateState>().phase = Phase::Installing;
-                app.request_redraw(Redraw::Pill);
-            }
-            Err(e) => fail(app, &e),
+            Ok(()) => app.state_mut::<UpdateState>().phase = Phase::Installing,
+            Err((kind, e)) => fail(app, &e, kind),
         });
     });
 }
@@ -308,6 +292,8 @@ fn status_of(st: &UpdateState, current: &str) -> UpdateStatus {
         Phase::Installing => (Wire::Installing, None),
         Phase::Downloading(got, total) => (Wire::Downloading, (total > 0).then(|| (got as f32 / total as f32).clamp(0.0, 1.0))),
         Phase::Offer if st.checking => (Wire::Checking, None),
+        // An install of the offer failed: say so (and the offer stays, so "Coba lagi" works).
+        Phase::Offer if st.offer.is_some() && st.install_error.is_some() => (Wire::Failed, None),
         Phase::Offer if st.offer.is_some() => (Wire::Available, None),
         Phase::Offer => match st.last {
             Some((_, Last::Failed(_))) => (Wire::Failed, None),
@@ -316,15 +302,19 @@ fn status_of(st: &UpdateState, current: &str) -> UpdateStatus {
         },
     };
     let error = match (state, st.last) {
+        (Wire::Failed, _) if st.offer.is_some() && st.install_error.is_some() => st.install_error,
         (Wire::Failed, Some((_, Last::Failed(f)))) => Some(f),
         _ => None,
     };
+    // The size is the installer's, known from the release (0 = the release did not say).
+    let size = st.offer.as_ref().map(|r| r.setup_size).filter(|&s| s > 0).filter(|_| matches!(state, Wire::Available | Wire::Downloading | Wire::Failed));
     UpdateStatus {
         state,
         current: current.to_string(),
-        version: st.offer.as_ref().map(|r| r.version.to_string()).filter(|_| matches!(state, Wire::Available | Wire::Downloading | Wire::Installing | Wire::Checking)),
+        version: st.offer.as_ref().map(|r| r.version.to_string()).filter(|_| matches!(state, Wire::Available | Wire::Downloading | Wire::Installing | Wire::Checking | Wire::Failed)),
         error,
         progress,
+        size,
         checked_at: st.last.map(|(at, _)| at),
     }
 }
@@ -367,8 +357,8 @@ fn start_manual_check(app: &mut App) {
     });
 }
 
-/// A check ended (the daily service, or a manual one). Keeps the result for the status; a manual
-/// check also answers with a short pill.
+/// A check ended (the daily service, or a manual one). Keeps the result for the status (the
+/// settings app shows it; the island shows nothing).
 fn finish_check(app: &mut App, r: Result<Option<Release>, String>, manual: bool) {
     let now = unix_now();
     if manual {
@@ -387,25 +377,12 @@ fn finish_check(app: &mut App, r: Result<Option<Release>, String>, manual: bool)
                 if st.phase == Phase::Offer && st.offer.is_some() {
                     clear_offer(app); // the release it pointed at is gone
                 }
-                app.alert("update.checked", priority::NOTIFICATION, RESULT_SECS, |app| {
-                    let v = moku_core::VERSION;
-                    pill([icon(icons::CHECK).color(app.base_accent()), text(tr_s(format!("Moku sudah terbaru ({v})"), format!("Moku is up to date ({v})"))).semibold()])
-                });
             }
         }
         Err(e) => {
             crate::log_warn!("update: check failed: {e}");
             let why = UpdateFailure::classify(&e);
             app.state_mut::<UpdateState>().last = Some((now, Last::Failed(why)));
-            if manual {
-                app.alert("update.check_failed", priority::WARNING, RESULT_SECS, move |_| {
-                    pill([
-                        icon(icons::WARNING).color(color::ORANGE),
-                        text(tr("Gagal memeriksa pembaruan", "Could not check for updates")).semibold(),
-                        caption(tr(why.text(false), why.text(true))),
-                    ])
-                });
-            }
         }
     }
 }
@@ -421,65 +398,97 @@ fn open_url(url: &str) {
 
 // ------------------------------------------------------------------------- download + verify
 
-fn download_verify_run(rel: &Release) -> Result<(), String> {
+/// Why an install did not go through, in the fixed words the status carries, and the log line.
+type Failure = (UpdateFailure, String);
+
+/// Download, verify and start the installer. A download that breaks off is tried again
+/// ([`DOWNLOAD_RETRIES`]); everything else (a refused signature, a checksum that does not match, an
+/// installer that will not start) fails at once, since trying again would give the same answer.
+fn download_verify_run(rel: &Release) -> Result<(), Failure> {
+    let mut waits = DOWNLOAD_RETRIES.iter();
+    loop {
+        match download_verify_run_once(rel) {
+            Err((UpdateFailure::Download, why)) => match waits.next() {
+                Some(wait) => {
+                    crate::log_warn!("update: {why}; trying again in {} s", wait.as_secs());
+                    std::thread::sleep(*wait);
+                }
+                None => return Err((UpdateFailure::Download, why)),
+            },
+            other => return other,
+        }
+    }
+}
+
+/// An installer that was started or hashed and did not pass: the security check, not the line.
+fn is_verification(why: &str) -> bool {
+    why.contains("mismatch") || why.contains("signature") || why.contains("refused")
+}
+
+fn download_verify_run_once(rel: &Release) -> Result<(), Failure> {
     let never = || false;
+    let dl = |e: String| (UpdateFailure::Download, e);
+    let bad = |e: String| (UpdateFailure::Verify, e);
     // 1. The expected digest, and the signature of that digest: checked before the big download,
     //    so an unsigned or wrongly signed release costs nothing.
     let mut sha_text = Vec::new();
     fetch::get(&rel.sha256_url, Duration::from_secs(30), 4096, &never, |c, _| {
         sha_text.extend_from_slice(c);
         Ok(())
-    })?;
-    let expected = release::parse_sha256_file(&String::from_utf8_lossy(&sha_text), release::SETUP_ASSET).ok_or("the .sha256 file is not valid")?;
+    })
+    .map_err(dl)?;
+    let expected = release::parse_sha256_file(&String::from_utf8_lossy(&sha_text), release::SETUP_ASSET).ok_or_else(|| bad("the .sha256 file is not valid".into()))?;
     let mut sig_text = Vec::new();
     fetch::get(&rel.sig_url, Duration::from_secs(30), 1024, &never, |c, _| {
         sig_text.extend_from_slice(c);
         Ok(())
-    })?;
+    })
+    .map_err(dl)?;
     let sig_text = String::from_utf8_lossy(&sig_text).into_owned();
     let check = |digest: &[u8; 32]| sig::verify_release(release::UPDATE_PUBLIC_KEY, Some(&sig_text), digest);
-    check(&expected).map_err(|e| format!("release {} refused: {e}", rel.tag))?;
+    check(&expected).map_err(|e| bad(format!("release {} refused: {e}", rel.tag)))?;
 
     // 2. The installer, hashed while it streams to a .part file.
     let dir = std::env::temp_dir().join("moku-update");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| (UpdateFailure::Install, format!("create {}: {e}", dir.display())))?;
     let exe = dir.join(format!("moku-setup-{}.exe", rel.version));
     let part = exe.with_extension("exe.part");
-    let result = (|| {
-        let mut file = std::fs::File::create(&part).map_err(|e| format!("create {}: {e}", part.display()))?;
-        let mut hash = sha256::Sha256::new()?;
+    let result: Result<(), Failure> = (|| {
+        let mut file = std::fs::File::create(&part).map_err(|e| (UpdateFailure::Install, format!("create {}: {e}", part.display())))?;
+        let mut hash = sha256::Sha256::new().map_err(|e| (UpdateFailure::Install, e))?;
         let mut last_post = 0u64;
         fetch::get(&rel.setup_url, Duration::from_secs(60), MAX_SETUP_BYTES, &never, |c, p| {
             file.write_all(c).map_err(|e| format!("write: {e}"))?;
             hash.update(c)?;
-            if p.received - last_post >= 512 * 1024 {
+            if p.received - last_post >= 256 * 1024 {
                 last_post = p.received;
                 let (got, total) = (p.received, p.total.unwrap_or(rel.setup_size));
                 Ui::post(move |app| {
                     let st = app.state_mut::<UpdateState>();
                     if matches!(st.phase, Phase::Downloading(..)) {
                         st.phase = Phase::Downloading(got, total);
-                        app.request_redraw(Redraw::Pill);
                     }
                 });
             }
             Ok(())
-        })?;
-        file.sync_all().map_err(|e| format!("flush: {e}"))?;
+        })
+        .map_err(dl)?;
+        file.sync_all().map_err(|e| (UpdateFailure::Install, format!("flush: {e}")))?;
         drop(file);
-        sha256::check(&hash.finish()?, &expected)?;
+        sha256::check(&hash.finish().map_err(|e| (UpdateFailure::Install, e))?, &expected).map_err(bad)?;
         let _ = std::fs::remove_file(&exe);
-        std::fs::rename(&part, &exe).map_err(|e| format!("rename: {e}"))
+        std::fs::rename(&part, &exe).map_err(|e| (UpdateFailure::Install, format!("rename: {e}")))
     })();
-    if let Err(e) = result {
+    if let Err((kind, e)) = result {
         let _ = std::fs::remove_file(&part);
-        return Err(format!("download of {} refused: {e}", fetch::redact(&rel.setup_url)));
+        return Err((kind, format!("download of {} refused: {e}", fetch::redact(&rel.setup_url))));
     }
 
     // 3. Verify again from disk through a handle that denies writes, and keep it open until the
     //    installer has started, so the file that runs is the file that was checked.
-    run_verified(&exe, &expected, &check, &["/S", "/update"]).inspect_err(|_| {
+    run_verified(&exe, &expected, &check, &["/S", "/update"]).map_err(|e| {
         let _ = std::fs::remove_file(&exe);
+        (if is_verification(&e) { UpdateFailure::Verify } else { UpdateFailure::Install }, e)
     })
 }
 
@@ -739,6 +748,58 @@ mod tests {
         st.offer = None;
         st.last = Some((300, Last::Offered));
         assert_eq!(status_of(&st, "0.3.1").state, Wire::Idle);
+    }
+
+    #[test]
+    fn a_failed_install_keeps_the_offer_and_says_why() {
+        let mut st = UpdateState::default();
+        st.offer = Some(rel("0.4.0"));
+        st.last = Some((10, Last::Offered));
+        st.phase = Phase::Downloading(500, 1000);
+        st.install_error = None;
+        // The download breaks: back to "offer", the reason stays, the offer is still there.
+        st.phase = Phase::Offer;
+        st.install_error = Some(UpdateFailure::Download);
+        st.last = Some((20, Last::Failed(UpdateFailure::Download)));
+        let s = status_of(&st, "0.3.4");
+        assert_eq!((s.state, s.error, s.version.as_deref(), s.size), (Wire::Failed, Some(UpdateFailure::Download), Some("0.4.0"), Some(1000)));
+        // "Coba lagi" is the normal install again.
+        assert_eq!(plan_install(true, &st), InstallPlan::Go);
+        // A later failed re-check does not replace the reason the install failed.
+        st.last = Some((30, Last::Failed(UpdateFailure::Network)));
+        assert_eq!(status_of(&st, "0.3.4").error, Some(UpdateFailure::Download));
+        // Downloading again clears nothing by itself here (install() does), but the phase wins.
+        st.phase = Phase::Downloading(1, 1000);
+        let s = status_of(&st, "0.3.4");
+        assert_eq!((s.state, s.error, s.size), (Wire::Downloading, None, Some(1000)));
+        // A release without a size says no size.
+        st.phase = Phase::Offer;
+        st.offer = Some(Release { setup_size: 0, ..rel("0.4.0") });
+        assert_eq!(status_of(&st, "0.3.4").size, None);
+    }
+
+    #[test]
+    fn every_failure_the_download_can_end_in_is_sorted() {
+        assert!(is_verification("sha256 mismatch: expected ab, got cd"));
+        assert!(is_verification("release v0.4.0 refused: the signature does not match"));
+        assert!(!is_verification("start installer: Access is denied. (os error 5)"));
+        assert!(!is_verification("open C:\\x: The system cannot find the file specified."));
+    }
+
+    #[test]
+    fn the_installers_failure_marker_is_read_once() {
+        let dir = std::env::temp_dir().join(format!("moku-update-marker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(FAILED_MARKER);
+        assert_eq!(take_install_failure(&p), None, "no file, no failure");
+        std::fs::write(&p, "Folder C:\\Moku sedang dipakai.\nsecond line is ignored\n").unwrap();
+        assert_eq!(take_install_failure(&p).as_deref(), Some("Folder C:\\Moku sedang dipakai."));
+        assert!(!p.exists(), "read once, then gone");
+        assert_eq!(take_install_failure(&p), None);
+        std::fs::write(&p, "x".repeat(5000)).unwrap();
+        assert_eq!(take_install_failure(&p).map(|s| s.len()), Some(300), "a runaway file is cut");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

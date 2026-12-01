@@ -4,6 +4,61 @@ All notable changes to Moku. The format follows [Keep a Changelog](https://keepa
 and versions follow [Semantic Versioning](https://semver.org/). The release workflow publishes
 the section of the tagged version as the GitHub release notes.
 
+## [Unreleased]
+
+## [0.4.0] - 2026-12-01
+
+A bigger update: settings split by feature and searchable, updates shown as a banner in the settings with a
+download bar (and retry when something fails), Quick Look for File Explorer, hot corners, and the lyrics-in-the-pill
+fix. Updating from 0.3.x still shows the old update pill once; the banner takes over from 0.4. This release is not
+code-signed yet.
+
+### Fixed
+
+- **Lyrics in the pill did not start after a song change** until the island was opened. A new song reset its
+  position in the media state, and the position was only read again while the Musik tab was open. It is now read
+  again right after every track change (and once more when the player has settled).
+
+### Added
+
+- **Quick Look.** Select a file or folder in File Explorer and press Ctrl+Alt+Space: the island shows an
+  image, the start of a text file, a folder's contents, or the name, kind, size and age of anything else, with
+  "Buka", "Tampilkan di folder" and "Salin path". Esc, Space, the hotkey again or clicking elsewhere closes it. The
+  selection is asked of Explorer through the shell's own COM objects (nothing is injected, no key is sent, the
+  clipboard is untouched) and only the start of a file is read, on a worker thread. The hotkey is set in Pengaturan →
+  Pintasan; the desktop and other programs' file dialogs are not covered yet.
+- **Hot corners (Exposé-style).** Rest the pointer in a screen corner for a moment and its action runs: Task View
+  (all windows at once), show the desktop, the notification centre, or Moku's launcher. Off by default; set in
+  Pengaturan → Sistem → Sudut layar. A corner only counts at the edge of the whole desktop (not where two monitors
+  meet), nothing fires while a mouse button is held (dragging a window to snap it) or a full-screen app is in front,
+  and after a trigger the pointer must leave the corner before it can fire again.
+- **Update banner in the settings.** Opening the settings now shows a banner across the top of every page:
+  "Moku x.y.z tersedia" with "Lihat yang baru" (the release notes) and "Perbarui"; while it downloads, the same
+  banner shows a progress bar with the megabytes and percentage, then "Memasang…", and Moku restarts by itself. If
+  the island has not checked yet, opening the settings checks (only while "Periksa pembaruan otomatis" is on).
+- **Failed updates say why and can be retried.** A download that breaks off is retried twice; after that the banner
+  names the reason (connection lost, failed security check, install failed) and offers "Coba lagi" instead of
+  dropping the offer. If the installer fails after it stopped Moku, it starts the previous Moku again and leaves a
+  note for the next start, so you are never left with no Moku running.
+- **Search in the settings.** A box above the sidebar finds a setting by a word of its name, its description or its
+  page ("lirik", "cuaca", "adzan") and opens that page. The index is generated from the pages
+  (`node app/tools/gen-search-index.mjs`) and a test fails when a title in it no longer exists.
+
+### Changed
+
+- **The island no longer shows updates on the pill.** The "tersedia / Mengunduh / Pembaruan gagal" pills are gone
+  (they were the flakiest part of updating); everything about an update lives in the settings banner.
+- **An update fixes a stale autostart entry.** If "Jalankan saat Windows menyala" was on but pointed at another copy
+  of Moku (a development build, an old portable folder), updating the installed copy now points it at the installed
+  one. That stale entry was why an update only opened the release page instead of installing.
+- **Settings are split by feature.** The one long "Fitur" page is now an overview of every feature with a switch
+  and an "Atur" link, and each feature area has its own page: Musik & lirik, Hari ini, Ibadah, Fokus & pengingat,
+  Alat, Sistem, Notifikasi and Agen coding (which now also holds the old Plugin page). The sidebar is grouped
+  (Dasar, Fitur, AI & privasi, Lainnya). The lyric switches say what they need ("Nyalakan Tampilkan lirik dulu"),
+  and the Musik panel says "Lirik dimatikan" with the page to turn them on, instead of "Lirik tidak tersedia".
+  `moku-settings --section` and the launcher's `>` list use the new page keys (`musik`, `hariini`, `ibadah`, `fokus`,
+  `alat`, `sistem`, `agen`; `mokulink` and `plugin` are gone).
+
 ## [0.3.4] - 2026-11-27
 
 Lyrics of the wrong song are fixed, and you can correct a match yourself. This release is not

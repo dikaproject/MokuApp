@@ -23,6 +23,13 @@ export struct Form {
     media-lyrics-in-pill: bool,
     media-lyrics-word-highlight: bool,
     volume-osd-enabled: bool,
+    quicklook-enabled: bool,
+    quicklook-hotkey: string,
+    hot-corners-enabled: bool,
+    hot-corners-top-left: int,      // 0 mati, 1 tugas, 2 desktop, 3 notifikasi, 4 peluncur
+    hot-corners-top-right: int,
+    hot-corners-bottom-left: int,
+    hot-corners-bottom-right: int,
     control-enabled: bool,
     today-enabled: bool,
     today-weather: bool,
@@ -69,6 +76,7 @@ export struct Form {
 export struct Problems {
     hotkey-toggle: string,
     hotkey-quit: string,
+    quicklook-hotkey: string,
     accent: string,
     prayer-lat: string,
     prayer-lon: string,

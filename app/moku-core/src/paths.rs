@@ -90,6 +90,7 @@ pub const DATA_FILES: &[&str] = &[
     "capture.json",
     "capture-thumb.png",
     "update.json",
+    crate::install::UPDATE_FAILED_MARKER,
     "meeting-mute.flag",
     "agent-rules.json",
     "agent-rules.trusted.json",

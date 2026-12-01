@@ -53,19 +53,34 @@ pub fn wire(ui: &SettingsWindow, config: &Config, sample: Option<&str>) {
     if !available() {
         return;
     }
+    g.on_open_notes(|version| {
+        if let Some(url) = notes_url(&version) {
+            crate::system::open_path(std::path::Path::new(&url));
+        }
+    });
     let poller = Arc::new(Poller::default());
     {
         let (w, p) = (ui.as_weak(), poller.clone());
-        g.on_shown(move || request(w.clone(), p.clone(), UpdateAction::Status));
+        g.on_shown(move || request(w.clone(), p.clone(), UpdateAction::Status, false));
     }
     {
         let (w, p) = (ui.as_weak(), poller.clone());
-        g.on_check_now(move || request(w.clone(), p.clone(), UpdateAction::Check));
+        g.on_check_now(move || request(w.clone(), p.clone(), UpdateAction::Check, false));
     }
     {
-        let (w, p) = (ui.as_weak(), poller);
-        g.on_install_now(move || request(w.clone(), p.clone(), UpdateAction::Install));
+        let (w, p) = (ui.as_weak(), poller.clone());
+        g.on_install_now(move || request(w.clone(), p.clone(), UpdateAction::Install, false));
     }
+    // The window just opened: ask the island what it knows, so the banner is there from the first
+    // frame on any page. When it has not checked yet (it waits a few minutes after it starts) and
+    // the automatic check is on, check now: opening the settings is a good moment to find out.
+    request(ui.as_weak(), poller, UpdateAction::Status, config.update.check);
+}
+
+/// The release notes page of `version` ("0.4.0"), only for something that looks like a version.
+pub fn notes_url(version: &str) -> Option<String> {
+    let ok = !version.is_empty() && version.len() <= 32 && version.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '+');
+    ok.then(|| format!("{}/releases/tag/v{version}", moku_core::release::repo_url(REPO)))
 }
 
 /// Does this build have an updater (a real repository AND the key releases are signed with)?
@@ -132,6 +147,86 @@ pub struct View {
     /// The download fraction 0..1, or -1 when there is no progress bar (also for an unknown size:
     /// the status line then has no percentage and the bar stays hidden).
     pub progress: f32,
+    /// The banner at the top of the window (every page): there when a newer Moku is on offer, is
+    /// downloading or installing, or an update failed.
+    pub banner: Option<Banner>,
+}
+
+/// What the banner says. `action` is the one button ("" = none); it installs when `installs`
+/// and checks again otherwise.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Banner {
+    pub title: String,
+    pub detail: String,
+    pub action: String,
+    pub installs: bool,
+    /// The version the banner is about ("" = none): "Lihat yang baru" opens its release notes.
+    pub version: String,
+    /// The detail line is about something that went wrong.
+    pub problem: bool,
+    /// The user may hide it until the window is opened again (offers and failures, not progress).
+    pub dismissible: bool,
+    /// Download fraction 0..1, or -1 for no bar.
+    pub progress: f32,
+}
+
+/// "30 MB", "9,5 MB" (Indonesian decimal comma).
+pub fn megabytes(bytes: u64) -> String {
+    let mb = bytes as f64 / (1024.0 * 1024.0);
+    if mb >= 10.0 { format!("{} MB", mb.round() as u64) } else { format!("{:.1} MB", mb).replace('.', ",") }
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+fn banner_for(st: &UpdateStatus) -> Option<Banner> {
+    let v = st.version.clone().unwrap_or_default();
+    let base = Banner { title: String::new(), detail: String::new(), action: String::new(), installs: false, version: v.clone(), problem: false, dismissible: false, progress: -1.0 };
+    match st.state {
+        UpdateState::Available => {
+            let size = st.size.map(|s| format!(" · {}", megabytes(s))).unwrap_or_default();
+            Some(Banner {
+                title: format!("Moku {v} tersedia"),
+                detail: format!("Kamu memakai {}{size}", st.current),
+                action: "Perbarui".into(),
+                installs: true,
+                dismissible: true,
+                ..base
+            })
+        }
+        UpdateState::Downloading => {
+            let progress = st.progress.map_or(-1.0, |p| p.clamp(0.0, 1.0));
+            let pct = (progress >= 0.0).then(|| format!("{}%", (progress * 100.0).round() as u32));
+            let detail = match (st.size, &pct) {
+                (Some(total), Some(pct)) => format!("{} / {} · {pct}", megabytes((total as f64 * progress as f64) as u64), megabytes(total)),
+                (None, Some(pct)) => pct.clone(),
+                _ => "Menyiapkan unduhan…".into(),
+            };
+            Some(Banner { title: format!("Mengunduh Moku {v}"), detail, progress, ..base })
+        }
+        UpdateState::Installing => Some(Banner {
+            title: format!("Memasang Moku {v}"),
+            detail: "Moku menutup sebentar, lalu terbuka lagi sendiri".into(),
+            ..base
+        }),
+        UpdateState::Failed => {
+            use moku_core::ipc::UpdateFailure::{Download, Install, Verify};
+            let e = st.error.filter(|e| matches!(e, Install | Download | Verify))?;
+            let can_retry = st.version.is_some();
+            Some(Banner {
+                title: "Pembaruan gagal".into(),
+                detail: capital(e.text(false)),
+                action: if can_retry { "Coba lagi" } else { "Periksa lagi" }.into(),
+                installs: can_retry,
+                problem: true,
+                dismissible: true,
+                ..base
+            })
+        }
+        _ => None,
+    }
 }
 
 /// "baru saja", "3 menit lalu", "2 jam lalu", "4 hari lalu".
@@ -153,10 +248,26 @@ fn checked(st: &UpdateStatus, now: u64) -> String {
 
 /// The page for `link` at time `now` (Unix seconds). `built_in`: the build has an updater at all.
 pub fn describe(link: &Link, built_in: bool, now: u64) -> View {
-    let none = View { status: String::new(), problem: false, can_check: false, can_install: false, progress: -1.0 };
     if !built_in {
-        return none;
+        return View::empty();
     }
+    let mut view = status_view(link, now);
+    view.banner = match link {
+        Link::Up(st) => banner_for(st),
+        _ => None,
+    };
+    view
+}
+
+impl View {
+    fn empty() -> View {
+        View { status: String::new(), problem: false, can_check: false, can_install: false, progress: -1.0, banner: None }
+    }
+}
+
+/// The status line and buttons of the Tentang page.
+fn status_view(link: &Link, now: u64) -> View {
+    let none = View::empty();
     let with = |s: &str| View { status: s.to_string(), ..none.clone() };
     match link {
         Link::Unknown => with("Menghubungi island…"),
@@ -180,8 +291,14 @@ pub fn describe(link: &Link, built_in: bool, now: u64) -> View {
                 }
                 UpdateState::Installing => with("Memasang pembaruan… Moku akan dimulai ulang"),
                 UpdateState::Failed => {
+                    use moku_core::ipc::UpdateFailure::{Download, Install, Verify};
                     let why = st.error.map_or("kesalahan tidak dikenal", |e| e.text(false));
-                    View { problem: true, can_check: true, can_install: false, ..with(&format!("Gagal memeriksa: {why}")) }
+                    if matches!(st.error, Some(Install | Download | Verify)) {
+                        // An install of the offered version failed: the same button tries again.
+                        View { problem: true, can_check: true, can_install: st.version.is_some(), ..with(&format!("Pembaruan gagal: {why}")) }
+                    } else {
+                        View { problem: true, can_check: true, can_install: false, ..with(&format!("Gagal memeriksa: {why}")) }
+                    }
                 }
             }
         }
@@ -200,7 +317,7 @@ pub enum Next {
     Stop,
 }
 
-/// Poll again only while the page is visible AND a check / download is under way.
+/// Poll again only while the window is ready (not the onboarding) AND a check / download is under way.
 pub fn next_step(link: &Link, page_visible: bool) -> Next {
     if page_visible && in_progress(link) { Next::PollAfter(POLL) } else { Next::Stop }
 }
@@ -240,10 +357,10 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// The page is on screen: Tentang is the current page and the onboarding is not covering it.
-fn page_visible(ui: &SettingsWindow) -> bool {
-    let c = ui.global::<Cfg>();
-    c.get_page() == crate::ABOUT_PAGE && !c.get_onboarding()
+/// The window shows its pages (not the first-run onboarding): the banner is on every page, so the
+/// status is followed on all of them, not only on Tentang.
+fn window_ready(ui: &SettingsWindow) -> bool {
+    !ui.global::<Cfg>().get_onboarding()
 }
 
 fn apply(ui: &SettingsWindow, link: &Link, now: u64) {
@@ -254,10 +371,25 @@ fn apply(ui: &SettingsWindow, link: &Link, now: u64) {
     g.set_can_check(v.can_check);
     g.set_can_install(v.can_install);
     g.set_progress(v.progress);
+    match v.banner {
+        Some(b) => {
+            g.set_banner_title(b.title.into());
+            g.set_banner_detail(b.detail.into());
+            g.set_banner_action(b.action.into());
+            g.set_banner_installs(b.installs);
+            g.set_banner_version(b.version.into());
+            g.set_banner_problem(b.problem);
+            g.set_banner_dismissible(b.dismissible);
+            g.set_banner_progress(b.progress);
+            g.set_banner_visible(true);
+        }
+        None => g.set_banner_visible(false),
+    }
 }
 
-/// Send one request off the UI thread; show the answer; poll on while it is in progress.
-fn request(w: Weak<SettingsWindow>, poller: Arc<Poller>, action: UpdateAction) {
+/// Send one request off the UI thread; show the answer; poll on while it is in progress. With
+/// `probe` (the window just opened) an island that has not checked yet is asked to check.
+fn request(w: Weak<SettingsWindow>, poller: Arc<Poller>, action: UpdateAction, probe: bool) {
     let seq = poller.issue();
     let spawned = std::thread::Builder::new().name("update-ask".into()).spawn({
         let w = w.clone();
@@ -268,13 +400,16 @@ fn request(w: Weak<SettingsWindow>, poller: Arc<Poller>, action: UpdateAction) {
                     return;
                 }
                 apply(&ui, &link, unix_now());
-                if let Next::PollAfter(d) = next_step(&link, page_visible(&ui)) {
+                if probe && should_check_on_open(&link) {
+                    return request(ui.as_weak(), poller, UpdateAction::Check, false);
+                }
+                if let Next::PollAfter(d) = next_step(&link, window_ready(&ui)) {
                     if poller.schedule() {
                         let (w, p) = (ui.as_weak(), poller.clone());
                         slint::Timer::single_shot(d, move || {
                             p.fired();
-                            if w.upgrade().is_some_and(|ui| page_visible(&ui)) {
-                                request(w, p, UpdateAction::Status);
+                            if w.upgrade().is_some_and(|ui| window_ready(&ui)) {
+                                request(w, p, UpdateAction::Status, false);
                             }
                         });
                     }
@@ -289,6 +424,13 @@ fn request(w: Weak<SettingsWindow>, poller: Arc<Poller>, action: UpdateAction) {
     }
 }
 
+/// The island answered the first question after the window opened: has it never checked since it
+/// started (it waits a few minutes first)? Then the window asks it to, so the banner does not
+/// depend on how long Moku has been running.
+pub fn should_check_on_open(link: &Link) -> bool {
+    matches!(link, Link::Up(st) if st.state == UpdateState::Idle && st.checked_at.is_none())
+}
+
 // -------------------------------------------------------------------------- screenshot samples
 
 /// A fixed "now" for the samples, so "dicek 2 menit lalu" does not depend on the clock.
@@ -296,17 +438,19 @@ const SAMPLE_NOW: u64 = 1_800_000_000;
 
 /// `--update-sample <name>`: what the page looks like in each state (screenshots only).
 fn sample_link(name: &str) -> Option<Link> {
-    let st = |state, version: Option<&str>, error, progress, checked_at| Link::Up(UpdateStatus { state, current: moku_core::VERSION.into(), version: version.map(Into::into), error, progress, checked_at });
+    let st = |state, version: Option<&str>, error, progress, checked_at| Link::Up(UpdateStatus { state, current: moku_core::VERSION.into(), version: version.map(Into::into), error, progress, size: Some(31_457_280), checked_at });
     let ago2 = Some(SAMPLE_NOW - 130);
     Some(match name {
         "unknown" => Link::Unknown,
         "idle" => st(UpdateState::Idle, None, None, None, None),
         "checking" => st(UpdateState::Checking, None, None, None, ago2),
         "uptodate" => st(UpdateState::UpToDate, None, None, None, ago2),
-        "available" => st(UpdateState::Available, Some("0.3.2"), None, None, ago2),
-        "downloading" => st(UpdateState::Downloading, Some("0.3.2"), None, Some(0.41), ago2),
-        "installing" => st(UpdateState::Installing, Some("0.3.2"), None, None, ago2),
+        "available" => st(UpdateState::Available, Some("0.4.0"), None, None, ago2),
+        "downloading" => st(UpdateState::Downloading, Some("0.4.0"), None, Some(0.41), ago2),
+        "installing" => st(UpdateState::Installing, Some("0.4.0"), None, None, ago2),
         "failed" => st(UpdateState::Failed, None, Some(moku_core::ipc::UpdateFailure::Network), None, ago2),
+        "install-failed" => st(UpdateState::Failed, Some("0.4.0"), Some(moku_core::ipc::UpdateFailure::Install), None, ago2),
+        "download-failed" => st(UpdateState::Failed, Some("0.4.0"), Some(moku_core::ipc::UpdateFailure::Download), None, ago2),
         "down" => Link::Down(Down::NotRunning),
         _ => return None,
     })
@@ -318,7 +462,7 @@ mod tests {
     use moku_core::ipc::UpdateFailure;
 
     fn status(state: UpdateState) -> UpdateStatus {
-        UpdateStatus { state, current: "0.3.1".into(), version: None, error: None, progress: None, checked_at: None }
+        UpdateStatus { state, current: "0.3.1".into(), version: None, error: None, progress: None, size: None, checked_at: None }
     }
     fn up(state: UpdateState, f: impl FnOnce(&mut UpdateStatus)) -> Link {
         let mut s = status(state);
@@ -405,6 +549,113 @@ mod tests {
         assert_eq!((v.status.as_str(), v.can_check, v.can_install), ("Menghubungi island…", false, false), "no buttons before the first answer");
     }
 
+    fn banner(link: &Link) -> Option<Banner> {
+        describe(link, true, NOW).banner
+    }
+
+    #[test]
+    fn sizes_are_said_in_megabytes_with_a_comma() {
+        assert_eq!(megabytes(31_457_280), "30 MB");
+        assert_eq!(megabytes(9_961_472), "9,5 MB");
+        assert_eq!(megabytes(0), "0,0 MB");
+        assert_eq!(megabytes(10 * 1024 * 1024), "10 MB");
+    }
+
+    #[test]
+    fn the_banner_offers_the_update_with_its_notes() {
+        let b = banner(&up(UpdateState::Available, |s| {
+            s.version = Some("0.4.0".into());
+            s.size = Some(31_457_280);
+        }))
+        .unwrap();
+        assert_eq!((b.title.as_str(), b.detail.as_str()), ("Moku 0.4.0 tersedia", "Kamu memakai 0.3.1 · 30 MB"));
+        assert_eq!((b.action.as_str(), b.installs, b.version.as_str(), b.dismissible, b.problem, b.progress), ("Perbarui", true, "0.4.0", true, false, -1.0));
+        // A release that does not say its size: no size in the line.
+        let b = banner(&up(UpdateState::Available, |s| s.version = Some("0.4.0".into()))).unwrap();
+        assert_eq!(b.detail, "Kamu memakai 0.3.1");
+    }
+
+    #[test]
+    fn the_banner_shows_the_download_and_cannot_be_closed() {
+        let b = banner(&up(UpdateState::Downloading, |s| {
+            s.version = Some("0.4.0".into());
+            s.size = Some(31_457_280);
+            s.progress = Some(0.4);
+        }))
+        .unwrap();
+        assert_eq!((b.title.as_str(), b.detail.as_str(), b.progress), ("Mengunduh Moku 0.4.0", "12 MB / 30 MB · 40%", 0.4));
+        assert!(b.action.is_empty() && !b.dismissible, "nothing to press while it downloads");
+        let b = banner(&up(UpdateState::Downloading, |s| s.version = Some("0.4.0".into()))).unwrap();
+        assert_eq!((b.detail.as_str(), b.progress), ("Menyiapkan unduhan…", -1.0), "no size and no fraction yet");
+        let b = banner(&up(UpdateState::Downloading, |s| {
+            s.version = Some("0.4.0".into());
+            s.progress = Some(2.0);
+        }))
+        .unwrap();
+        assert_eq!((b.detail.as_str(), b.progress), ("100%", 1.0));
+        let b = banner(&up(UpdateState::Installing, |s| s.version = Some("0.4.0".into()))).unwrap();
+        assert_eq!(b.title, "Memasang Moku 0.4.0");
+        assert!(b.action.is_empty() && !b.dismissible);
+    }
+
+    #[test]
+    fn a_failed_install_says_why_and_offers_to_try_again() {
+        for (e, why) in [
+            (UpdateFailure::Download, "Unduhan terputus, coba lagi"),
+            (UpdateFailure::Verify, "Berkas unduhan tidak lolos pemeriksaan keamanan"),
+            (UpdateFailure::Install, "Pemasangan gagal, Moku tetap di versi lama (detail ada di log)"),
+        ] {
+            let l = up(UpdateState::Failed, |s| {
+                s.version = Some("0.4.0".into());
+                s.error = Some(e);
+            });
+            let b = banner(&l).unwrap();
+            assert_eq!((b.title.as_str(), b.detail.as_str(), b.action.as_str(), b.installs, b.problem, b.dismissible), ("Pembaruan gagal", why, "Coba lagi", true, true, true));
+            let v = describe(&l, true, NOW);
+            assert!(v.problem && v.can_install && v.can_check, "the Tentang page offers the same retry");
+            assert!(v.status.starts_with("Pembaruan gagal: "), "{}", v.status);
+        }
+        // The island started again after a failed installer: no release in hand, so it checks again.
+        let b = banner(&up(UpdateState::Failed, |s| s.error = Some(UpdateFailure::Install))).unwrap();
+        assert_eq!((b.action.as_str(), b.installs), ("Periksa lagi", false));
+        // A failed CHECK (no connection, rate limit) is not a banner: it is a line on Tentang.
+        assert!(banner(&up(UpdateState::Failed, |s| s.error = Some(UpdateFailure::Network))).is_none());
+        assert!(banner(&up(UpdateState::Failed, |_| {})).is_none());
+    }
+
+    #[test]
+    fn nothing_to_say_means_no_banner() {
+        for l in [
+            Link::Unknown,
+            Link::Down(Down::NotRunning),
+            up(UpdateState::Idle, |_| {}),
+            up(UpdateState::Checking, |_| {}),
+            up(UpdateState::UpToDate, |_| {}),
+        ] {
+            assert!(banner(&l).is_none(), "{l:?}");
+        }
+    }
+
+    #[test]
+    fn opening_the_window_checks_only_when_the_island_never_did() {
+        assert!(should_check_on_open(&up(UpdateState::Idle, |_| {})));
+        assert!(!should_check_on_open(&up(UpdateState::Idle, |s| s.checked_at = Some(5))), "it checked already");
+        assert!(!should_check_on_open(&up(UpdateState::Available, |_| {})));
+        assert!(!should_check_on_open(&up(UpdateState::Checking, |_| {})));
+        assert!(!should_check_on_open(&Link::Down(Down::NotRunning)));
+        assert!(!should_check_on_open(&Link::Unknown));
+    }
+
+    #[test]
+    fn release_notes_open_only_for_something_that_looks_like_a_version() {
+        let url = notes_url("0.4.0").unwrap();
+        assert!(url.ends_with("/releases/tag/v0.4.0") && url.starts_with("https://github.com/"), "{url}");
+        assert!(notes_url("0.5.0-rc.1").is_some());
+        for bad in ["", "0.4.0/../../x", "0.4 0", "a?b=c", "0.4.0\n", &"1".repeat(40)] {
+            assert!(notes_url(bad).is_none(), "{bad:?}");
+        }
+    }
+
     #[test]
     fn without_a_reachable_island_the_page_says_so_and_the_buttons_are_off() {
         for (down, line) in [
@@ -422,7 +673,8 @@ mod tests {
     fn a_build_without_an_updater_has_no_status_and_no_buttons() {
         for link in [Link::Unknown, up(UpdateState::Available, |s| s.version = Some("9.9.9".into())), Link::Down(Down::NotRunning)] {
             let v = describe(&link, false, NOW);
-            assert_eq!(v, View { status: String::new(), problem: false, can_check: false, can_install: false, progress: -1.0 });
+            assert_eq!(v, View::empty());
+            assert!(v.banner.is_none(), "no updater, no banner");
         }
     }
 

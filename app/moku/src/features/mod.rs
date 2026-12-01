@@ -14,6 +14,7 @@ pub mod downloads;
 pub mod earbuds;
 pub mod glance;
 pub mod hijri;
+pub mod hot_corners;
 pub mod launcher;
 pub mod lyrics;
 pub mod media;
@@ -25,6 +26,7 @@ pub mod ocr;
 pub mod phone_send;
 pub mod placement;
 pub mod prayer;
+pub mod quicklook;
 pub mod privacy;
 pub mod ramadan;
 pub mod reminders;
@@ -59,6 +61,7 @@ pub fn register_all(r: &mut Registry) {
     today::register(r);
     bmkg::register(r);
     glance::register(r);
+    hot_corners::register(r);
     calendar::register(r);
     downloads::register(r);
     clipboard::register(r);
@@ -73,6 +76,7 @@ pub fn register_all(r: &mut Registry) {
     agents::register(r);
     update::register(r);
     launcher::register(r);
+    quicklook::register(r);
     placement::register(r);
 }
 

@@ -172,6 +172,10 @@ pub enum UpdateFailure {
     Stopped,
     /// Downloading, verifying or starting the installer failed (details in the log).
     Install,
+    /// The download broke off (connection lost, timeout); nothing was installed.
+    Download,
+    /// The downloaded installer did not pass the checksum or signature check; it was thrown away.
+    Verify,
     Other,
 }
 
@@ -210,7 +214,9 @@ impl UpdateFailure {
             UpdateFailure::NotFound => ("belum ada rilis", "no release found"),
             UpdateFailure::BadAnswer => ("jawaban GitHub tidak dikenali", "unexpected answer from GitHub"),
             UpdateFailure::Stopped => ("dihentikan", "stopped"),
-            UpdateFailure::Install => ("pembaruan tidak terpasang, lihat log", "the update was not installed, see the log"),
+            UpdateFailure::Install => ("pemasangan gagal, Moku tetap di versi lama (detail ada di log)", "the install failed, Moku stays on the old version (details are in the log)"),
+            UpdateFailure::Download => ("unduhan terputus, coba lagi", "the download was interrupted, try again"),
+            UpdateFailure::Verify => ("berkas unduhan tidak lolos pemeriksaan keamanan", "the download failed the security check"),
             UpdateFailure::Other => ("kesalahan tidak dikenal", "unknown error"),
         };
         if english { en } else { id }
@@ -223,7 +229,8 @@ pub struct UpdateStatus {
     pub state: UpdateState,
     /// The version of the running island.
     pub current: String,
-    /// The release on offer (`available`, `downloading`, `installing`).
+    /// The release on offer (`available`, `downloading`, `installing`, and `failed` when an install
+    /// of it failed: the offer stays so it can be tried again).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// Set with `failed`.
@@ -232,6 +239,10 @@ pub struct UpdateStatus {
     /// 0.0 to 1.0, with `downloading`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<f32>,
+    /// Size of the installer in bytes, when the release says (`available`, `downloading`): the
+    /// settings app shows "12 / 30 MB" from it and `progress`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
     /// When the last check ended, success or failure (Unix seconds), if one did since the island started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<u64>,
@@ -622,8 +633,8 @@ mod tests {
             Response::Answer { choice: "Setujui".into() },
             Response::State { state: serde_json::json!({"mode": "pill"}) },
             Response::Error { message: "nope".into() },
-            Response::Update { status: UpdateStatus { state: UpdateState::Downloading, current: "0.3.1".into(), version: Some("0.3.2".into()), error: None, progress: Some(0.5), checked_at: Some(1_795_000_000) } },
-            Response::Update { status: UpdateStatus { state: UpdateState::Failed, current: "0.3.1".into(), version: None, error: Some(UpdateFailure::RateLimited), progress: None, checked_at: None } },
+            Response::Update { status: UpdateStatus { state: UpdateState::Downloading, current: "0.3.1".into(), version: Some("0.3.2".into()), error: None, progress: Some(0.5), size: Some(31_457_280), checked_at: Some(1_795_000_000) } },
+            Response::Update { status: UpdateStatus { state: UpdateState::Failed, current: "0.3.1".into(), version: None, error: Some(UpdateFailure::RateLimited), progress: None, size: None, checked_at: None } },
         ];
         for r in responses {
             assert_eq!(decode_response(&encode(&r)).unwrap(), r);
@@ -672,7 +683,7 @@ mod tests {
         assert_eq!(decode_request("{\"type\":\"update\",\"action\":\"install\"}").unwrap(), Request::Update { action: UpdateAction::Install });
         assert!(matches!(decode_request("{\"type\":\"update\",\"action\":\"reboot\"}"), Err(IpcError::Malformed(_))));
         assert!(matches!(decode_request("{\"type\":\"update\"}"), Err(IpcError::Malformed(_))));
-        let st = UpdateStatus { state: UpdateState::UpToDate, current: "0.3.2".into(), version: None, error: None, progress: None, checked_at: Some(7) };
+        let st = UpdateStatus { state: UpdateState::UpToDate, current: "0.3.2".into(), version: None, error: None, progress: None, size: None, checked_at: Some(7) };
         assert_eq!(encode(&Response::Update { status: st }), "{\"type\":\"update\",\"status\":{\"state\":\"up_to_date\",\"current\":\"0.3.2\",\"checked_at\":7}}\n");
         // An answer with more fields than this build knows still reads.
         let r = decode_response("{\"type\":\"update\",\"status\":{\"state\":\"available\",\"current\":\"0.3.1\",\"version\":\"0.3.2\",\"new_field\":1}}").unwrap();
@@ -703,7 +714,7 @@ mod tests {
         ] {
             assert_eq!(UpdateFailure::classify(msg), want, "{msg}");
         }
-        for f in [Network, RateLimited, Server, NotFound, BadAnswer, Stopped, Install, Other] {
+        for f in [Network, RateLimited, Server, NotFound, BadAnswer, Stopped, Install, Download, Verify, Other] {
             for en in [false, true] {
                 let t = f.text(en);
                 assert!(!t.is_empty() && !t.contains("http") && !t.ends_with('.'), "{t}");

@@ -7,7 +7,7 @@
 
 use moku_core::Config;
 use moku_core::color::Rgb;
-use moku_core::config::{Animations, IslandStyle, Language, Material, OpenOn, Units};
+use moku_core::config::{Animations, CornerAction, IslandStyle, Language, Material, OpenOn, Units};
 use moku_core::hotkey::{self, Hotkey, Slot};
 use slint::SharedString;
 
@@ -46,6 +46,7 @@ const OPEN_ON: [OpenOn; 2] = [OpenOn::Hover, OpenOn::Click];
 const MATERIALS: [Material; 2] = [Material::Dark, Material::Black];
 const ANIMATIONS: [Animations; 3] = [Animations::Full, Animations::Reduced, Animations::Off];
 const UNITS: [Units; 2] = [Units::Metric, Units::Imperial];
+const CORNERS: [CornerAction; 5] = CornerAction::ALL;
 
 fn ss(s: impl AsRef<str>) -> SharedString {
     SharedString::from(s.as_ref())
@@ -75,6 +76,13 @@ impl Form {
             media_lyrics_in_pill: c.media.lyrics_in_pill,
             media_lyrics_word_highlight: c.media.lyrics_word_highlight,
             volume_osd_enabled: c.volume_osd.enabled,
+            quicklook_enabled: c.quicklook.enabled,
+            quicklook_hotkey: ss(&c.quicklook.hotkey),
+            hot_corners_enabled: c.hot_corners.enabled,
+            hot_corners_top_left: index_of(&CORNERS, &c.hot_corners.top_left),
+            hot_corners_top_right: index_of(&CORNERS, &c.hot_corners.top_right),
+            hot_corners_bottom_left: index_of(&CORNERS, &c.hot_corners.bottom_left),
+            hot_corners_bottom_right: index_of(&CORNERS, &c.hot_corners.bottom_right),
             control_enabled: c.control.enabled,
             today_enabled: c.today.enabled,
             today_weather: c.today.weather,
@@ -154,6 +162,17 @@ impl Form {
             cfg.general.hotkey_quit = self.general_hotkey_quit.trim().to_string();
         }
 
+        // --- Quick Look: its own hotkey, also not one another feature uses
+        cfg.quicklook.enabled = self.quicklook_enabled;
+        let ql = self.quicklook_hotkey.trim();
+        match Hotkey::parse(ql) {
+            Err(e) => p.quicklook_hotkey = ss(e),
+            Ok(_) => match hotkey::clash(cfg, Slot::QuickLook, ql) {
+                Some(other) => p.quicklook_hotkey = ss(&hotkey::clash_message(other)),
+                None => cfg.quicklook.hotkey = ql.to_string(),
+            },
+        }
+
         // --- island
         cfg.island.style = pick(self.island_style, &STYLES, cfg.island.style);
         cfg.island.scale = self.island_scale.clamp(75, 130) as f32 / 100.0;
@@ -176,6 +195,11 @@ impl Form {
         cfg.media.lyrics_in_pill = self.media_lyrics_in_pill;
         cfg.media.lyrics_word_highlight = self.media_lyrics_word_highlight;
         cfg.volume_osd.enabled = self.volume_osd_enabled;
+        cfg.hot_corners.enabled = self.hot_corners_enabled;
+        cfg.hot_corners.top_left = pick(self.hot_corners_top_left, &CORNERS, cfg.hot_corners.top_left);
+        cfg.hot_corners.top_right = pick(self.hot_corners_top_right, &CORNERS, cfg.hot_corners.top_right);
+        cfg.hot_corners.bottom_left = pick(self.hot_corners_bottom_left, &CORNERS, cfg.hot_corners.bottom_left);
+        cfg.hot_corners.bottom_right = pick(self.hot_corners_bottom_right, &CORNERS, cfg.hot_corners.bottom_right);
         cfg.control.enabled = self.control_enabled;
         cfg.today.enabled = self.today_enabled;
         cfg.today.weather = self.today_weather;
@@ -251,7 +275,7 @@ fn parse_coord(s: &str, limit: f64) -> Result<f64, String> {
 impl Problems {
     /// True when nothing was rejected.
     pub fn is_clear(&self) -> bool {
-        self.hotkey_toggle.is_empty() && self.hotkey_quit.is_empty() && self.accent.is_empty() && self.prayer_lat.is_empty() && self.prayer_lon.is_empty()
+        self.hotkey_toggle.is_empty() && self.hotkey_quit.is_empty() && self.quicklook_hotkey.is_empty() && self.accent.is_empty() && self.prayer_lat.is_empty() && self.prayer_lon.is_empty()
     }
 }
 
@@ -289,6 +313,13 @@ mod tests {
         f.media_lyrics_in_pill = true;
         f.media_lyrics_word_highlight = false;
         f.volume_osd_enabled = false;
+        f.quicklook_enabled = false;
+        f.quicklook_hotkey = "Ctrl+Alt+Q".into();
+        f.hot_corners_enabled = true;
+        f.hot_corners_top_left = 4;
+        f.hot_corners_top_right = 3;
+        f.hot_corners_bottom_left = 0;
+        f.hot_corners_bottom_right = 99; // out of range: the config keeps what it had
         f.control_enabled = false;
         f.today_enabled = false;
         f.today_weather = false;
@@ -346,6 +377,11 @@ mod tests {
         assert_eq!(c.appearance.animations, Animations::Off);
         assert!(!c.media.enabled && !c.media.lyrics && c.media.lyrics_in_pill && !c.media.lyrics_word_highlight);
         assert!(!c.volume_osd.enabled && !c.control.enabled);
+        assert!(!c.quicklook.enabled);
+        assert_eq!(c.quicklook.hotkey, "Ctrl+Alt+Q");
+        assert!(c.hot_corners.enabled);
+        assert_eq!((c.hot_corners.top_left, c.hot_corners.top_right, c.hot_corners.bottom_left), (CornerAction::Launcher, CornerAction::Notifications, CornerAction::Off));
+        assert_eq!(c.hot_corners.bottom_right, CornerAction::Desktop, "an index that is not a choice changes nothing");
         assert!(!c.today.enabled && !c.today.weather);
         assert_eq!(c.today.city, "Bandung");
         assert_eq!(c.today.units, Units::Imperial);

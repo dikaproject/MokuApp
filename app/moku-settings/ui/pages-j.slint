@@ -63,7 +63,8 @@ component UrlRow inherits Rectangle {
     }
 }
 
-export component JSettings inherits VerticalLayout {
+// The calendar block (Hari ini page) and the downloads block (Sistem page) share CalendarCfg.
+export component JCalendar inherits VerticalLayout {
     spacing: 8px;
     init => { CalendarCfg.reload(); }
 
@@ -111,6 +112,11 @@ export component JSettings inherits VerticalLayout {
             }
         }
     }
+}
+
+export component JDownloads inherits VerticalLayout {
+    spacing: 8px;
+    init => { CalendarCfg.reload(); }
 
     SectionLabel { text: "Unduhan"; }
     Card {

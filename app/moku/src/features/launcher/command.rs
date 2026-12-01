@@ -102,18 +102,23 @@ pub struct Page {
 }
 
 /// The settings app's pages, in its sidebar order.
-pub const PAGES: [Page; 12] = [
+pub const PAGES: [Page; 17] = [
     Page { key: "umum", title: ("Umum", "General") },
     Page { key: "island", title: ("Island", "Island") },
     Page { key: "tampilan", title: ("Tampilan", "Appearance") },
-    Page { key: "fitur", title: ("Fitur", "Features") },
-    Page { key: "notifikasi", title: ("Notifikasi", "Notifications") },
-    Page { key: "mokulink", title: ("Moku Link", "Moku Link") },
     Page { key: "pintasan", title: ("Pintasan", "Shortcuts") },
-    Page { key: "plugin", title: ("Plugin", "Plugins") },
-    Page { key: "privasi", title: ("Privasi", "Privacy") },
+    Page { key: "fitur", title: ("Semua fitur", "All features") },
+    Page { key: "musik", title: ("Musik & lirik", "Music & lyrics") },
+    Page { key: "hariini", title: ("Hari ini", "Today") },
+    Page { key: "ibadah", title: ("Ibadah", "Prayer") },
+    Page { key: "fokus", title: ("Fokus & pengingat", "Focus & reminders") },
+    Page { key: "alat", title: ("Alat", "Tools") },
+    Page { key: "sistem", title: ("Sistem", "System") },
+    Page { key: "notifikasi", title: ("Notifikasi", "Notifications") },
+    Page { key: "agen", title: ("Agen coding & mokuctl", "Coding agents & mokuctl") },
     Page { key: "ai", title: ("Tanya AI", "Ask AI") },
-    Page { key: "memori", title: ("Memori & Privasi", "Memory & Privacy") },
+    Page { key: "memori", title: ("Memori", "Memory") },
+    Page { key: "privasi", title: ("Privasi", "Privacy") },
     Page { key: "tentang", title: ("Tentang", "About") },
 ];
 
@@ -150,14 +155,14 @@ mod tests {
     #[test]
     fn the_pages_are_in_the_sidebar_order_of_the_settings_app() {
         let keys: Vec<&str> = PAGES.iter().map(|p| p.key).collect();
-        assert_eq!(keys, ["umum", "island", "tampilan", "fitur", "notifikasi", "mokulink", "pintasan", "plugin", "privasi", "ai", "memori", "tentang"]);
+        assert_eq!(keys, ["umum", "island", "tampilan", "pintasan", "fitur", "musik", "hariini", "ibadah", "fokus", "alat", "sistem", "notifikasi", "agen", "ai", "memori", "privasi", "tentang"]);
         // `moku-settings/src/main.rs` carries the same list (SECTIONS); read it so the two can not drift apart.
         let main = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../moku-settings/src/main.rs")).expect("the settings app's main.rs");
         let line = main.lines().find(|l| l.starts_with("const SECTIONS")).expect("SECTIONS");
         let listed: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
         assert_eq!(listed, keys, "moku-settings SECTIONS and the launcher PAGES differ");
-        // Tanya AI and Memori & Privasi sit after Privasi, Tentang is last.
-        assert_eq!(keys.iter().position(|k| *k == "ai"), keys.iter().position(|k| *k == "privasi").map(|i| i + 1));
+        // Tanya AI, Memori and Privasi sit together, Tentang is last.
+        assert_eq!(keys.iter().position(|k| *k == "privasi"), keys.iter().position(|k| *k == "ai").map(|i| i + 2));
         assert_eq!(keys.last(), Some(&"tentang"));
     }
 

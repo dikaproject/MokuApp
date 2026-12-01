@@ -254,6 +254,13 @@ fn read_timeline(s: &Session, playing: bool) -> windows::core::Result<Timeline> 
     Ok(Timeline { pos_ms, dur_ms, at: Some(std::time::Instant::now()), rate })
 }
 
+/// Read the timeline again after a properties read: for a new track (the model dropped the old
+/// one's position) and at the delayed second look (`recheck`), not for repeated events of the
+/// same track.
+fn timeline_after_props(new_track: bool, recheck: bool) -> bool {
+    new_track || recheck
+}
+
 /// Retry delay after `d`: doubled, at most 60 s.
 fn next_backoff(d: Duration) -> Duration {
     (d * 2).min(Duration::from_secs(60))
@@ -365,11 +372,17 @@ fn serve(ctx: &ServiceCtx) {
             match read_track(&b.s) {
                 Ok((track, thumb)) => {
                     let key = track.key();
-                    if track_key.as_deref() != Some(key.as_str()) {
+                    let new_track = track_key.as_deref() != Some(key.as_str());
+                    if new_track {
                         track_key = Some(key.clone());
                         recheck = Some(Instant::now() + ART_RECHECK);
                     }
                     post(Update::Track(track));
+                    // A new track resets the timeline in the model, and many players never send a
+                    // timeline event for it: read it again right after the track (and once more at
+                    // the delayed look, when the player has settled). Without it the pill's lyrics
+                    // had no position (and no duration) until the Musik tab's tick asked for one.
+                    timeline |= timeline_after_props(new_track, batch.is_empty());
                     // Read the thumbnail on every properties event; decode only a new picture.
                     let bytes = thumb.as_ref().and_then(|t| read_art_bytes(t).ok());
                     let sig = bytes.as_deref().map_or_else(|| ArtSig::none(&key), |b| ArtSig::of(&key, b));
@@ -444,6 +457,14 @@ mod tests {
         // Everything ignored (or nothing there): no session.
         assert_eq!(pick_index(&sessions, &["chrome".to_string(), "spotify".to_string(), "vlc.exe".to_string()]), None);
         assert_eq!(pick_index(&[], &none), None);
+    }
+
+    #[test]
+    fn a_new_track_gets_its_timeline_read_again() {
+        // The lyrics in the pill need the position of the new track without the Musik tab open.
+        assert!(timeline_after_props(true, false));
+        assert!(timeline_after_props(false, true));
+        assert!(!timeline_after_props(false, false));
     }
 
     #[test]

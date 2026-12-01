@@ -113,6 +113,7 @@ fn pill_id(slot: Slot) -> &'static str {
         Slot::Launcher => "hotkey.launcher",
         Slot::Ocr => "hotkey.ocr",
         Slot::Ai => "hotkey.ai",
+        Slot::QuickLook => "hotkey.quicklook",
     }
 }
 

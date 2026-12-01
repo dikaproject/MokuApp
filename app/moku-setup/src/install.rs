@@ -26,7 +26,7 @@ use crate::{procs, shortcut};
 pub enum Autostart {
     On,
     Off,
-    /// Leave it as it is (`/update`).
+    /// Leave it on or off as it is (`/update`). A value that exists is pointed at this installation.
     Keep,
 }
 
@@ -189,7 +189,14 @@ pub fn install(layout: &Layout, files: &[PayloadFile], opts: &InstallOptions, pr
     match opts.autostart {
         Autostart::On => reg::write(&layout.run_key, &[(moku_core::install::APP_KEY, Value::Str(&layout.run_command()))])?,
         Autostart::Off => remove_run_value(layout)?,
-        Autostart::Keep => {}
+        // Autostart stays as the user set it, but if it is on it must start THIS installation: a
+        // value left pointing at another copy (a dev build, an old portable folder) would start
+        // that copy at the next sign-in, and that copy cannot update the installed one.
+        Autostart::Keep => {
+            if reg::get_string(&layout.run_key, moku_core::install::APP_KEY).is_some() {
+                reg::write(&layout.run_key, &[(moku_core::install::APP_KEY, Value::Str(&layout.run_command()))])?;
+            }
+        }
     }
     progress(1.0, "Selesai");
     Ok(())
@@ -598,6 +605,22 @@ mod tests {
         assert_eq!(reg::get_string(&l.run_key, "Moku").as_deref(), Some(r#""D:\elsewhere\moku.exe""#));
         uninstall(l, &UninstallOptions { delete_data: false, stop_timeout: Duration::from_secs(2) }, &quiet).unwrap();
         assert_eq!(reg::get_string(&l.run_key, "Moku").as_deref(), Some(r#""D:\elsewhere\moku.exe""#), "another copy's value is left alone");
+    }
+
+    #[test]
+    fn an_update_points_a_stale_autostart_at_the_installed_copy() {
+        let sb = Sandbox::new("stale-run");
+        let l = &sb.layout;
+        install(l, &payload(), &opts(Autostart::Off, None), &quiet).unwrap();
+        // Autostart is on, but the value names a development build (the real case that made an
+        // update open the release page instead of installing).
+        reg::write(&l.run_key, &[("Moku", Value::Str(r#""E:\build\release\moku.exe""#))]).unwrap();
+        install(l, &payload(), &opts(Autostart::Keep, None), &quiet).unwrap();
+        assert_eq!(reg::get_string(&l.run_key, "Moku"), Some(l.run_command()), "now starts the installed copy");
+        // Autostart off stays off: Keep never turns it on.
+        reg::delete_value(&l.run_key, "Moku").unwrap();
+        install(l, &payload(), &opts(Autostart::Keep, None), &quiet).unwrap();
+        assert_eq!(reg::get_string(&l.run_key, "Moku"), None);
     }
 
     #[test]

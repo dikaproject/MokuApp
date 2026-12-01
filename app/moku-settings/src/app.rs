@@ -360,6 +360,7 @@ mod tests {
             let ui = SettingsWindow::new().unwrap();
             let env = Env { autostart_key: key.clone(), moku_exe: PathBuf::from(r"C:\Test Apps\Moku\moku.exe"), data_dir: dir.clone() };
             let st = wire(&ui, store, &config, env, entry_onboarding);
+            crate::search::wire(&ui);
             Rig { ui, win, st, dir, key }
         }
 
@@ -648,11 +649,13 @@ mod tests {
     // pixels at the default 1000x700, read off the screenshots in prototype/results/v01).
 
     const SIDEBAR_X: f32 = 59.0;
-    const NAV_PRIVASI_Y: f32 = 412.0;
-    const NAV_AI_Y: f32 = 452.0;
-    const NAV_MEMORI_Y: f32 = 492.0;
-    const NAV_TENTANG_Y: f32 = 532.0;
-    const NAV_UMUM_Y: f32 = 92.0;
+    // Entry centres in the 1000x700 test window: the list starts at y = 118 (below the logo and the search box), each group
+    // has a heading (about 19 px for the first, 29 px for the others) and each entry is 26 px.
+    const NAV_PRIVASI_Y: f32 = 598.0;
+    const NAV_AI_Y: f32 = 546.0;
+    const NAV_MEMORI_Y: f32 = 572.0;
+    const NAV_TENTANG_Y: f32 = 653.0;
+    const NAV_UMUM_Y: f32 = 150.0;
 
     #[test]
     fn ui_clicking_the_sidebar_switches_pages() {
@@ -660,16 +663,37 @@ mod tests {
         r.open();
         assert_eq!(r.cfg().get_page(), 0);
         r.click(SIDEBAR_X, NAV_PRIVASI_Y);
-        assert_eq!(r.cfg().get_page(), 8);
-        // Tanya AI and Memori & Privasi come right after Privasi, Tentang is last (12 entries).
+        assert_eq!(r.cfg().get_page(), 15);
+        // Tanya AI, Memori and Privasi sit together, Tentang is last (17 entries, all visible at 700 px).
         r.click(SIDEBAR_X, NAV_AI_Y);
-        assert_eq!(r.cfg().get_page(), 9);
+        assert_eq!(r.cfg().get_page(), 13);
         r.click(SIDEBAR_X, NAV_MEMORI_Y);
-        assert_eq!(r.cfg().get_page(), 10);
+        assert_eq!(r.cfg().get_page(), 14);
         r.click(SIDEBAR_X, NAV_TENTANG_Y);
         assert_eq!(r.cfg().get_page(), crate::ABOUT_PAGE);
         r.click(SIDEBAR_X, NAV_UMUM_Y);
         assert_eq!(r.cfg().get_page(), 0);
+    }
+
+    #[test]
+    fn ui_the_search_box_lists_settings_and_a_hit_opens_its_page() {
+        let r = Rig::new("search", None, false);
+        r.open();
+        // What typing "lirik" does: the box's text is the query, and Rust answers with the settings.
+        r.cfg().set_query("lirik".into());
+        r.cfg().invoke_search("lirik".into());
+        r.paint();
+        assert!(r.cfg().get_hits().row_count() > 0);
+        assert_eq!(r.cfg().get_hits().row_data(0).unwrap().page, 5, "the lyric switches are on Musik & lirik");
+        // The first answer is the first row under the title: pressing it opens its page and closes the answers.
+        r.click(600.0, 150.0);
+        assert_eq!(r.cfg().get_page(), 5);
+        assert_eq!(r.cfg().get_query(), "");
+        // Nothing matches: the page says so and offers no rows.
+        r.cfg().set_query("xyzzy".into());
+        r.cfg().invoke_search("xyzzy".into());
+        r.paint();
+        assert_eq!(r.cfg().get_hits().row_count(), 0);
     }
 
     #[test]
@@ -762,7 +786,7 @@ mod tests {
     #[test]
     fn ui_typing_a_hotkey_validates_live_and_saves_only_valid_ones() {
         let r = Rig::new("typing", None, false);
-        r.cfg().set_page(6); // Pintasan
+        r.cfg().set_page(3); // Pintasan
         r.open();
         r.click(855.0, 168.0); // the "Buka atau tutup island" field gets the focus
         key(&r, slint::platform::Key::End);
@@ -787,4 +811,5 @@ mod tests {
         assert!(!r.cfg().get_problems().hotkey_toggle.is_empty());
         advance(350);
         assert_eq!(r.disk().general.hotkey_toggle, "Ctrl+Alt+K");
-    }}
+    }
+}

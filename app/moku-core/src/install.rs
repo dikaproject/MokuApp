@@ -30,6 +30,9 @@ pub const SETUP_EXE: &str = "moku-setup.exe";
 pub const ISLAND_EXE: &str = "moku.exe";
 pub const SETTINGS_EXE: &str = "moku-settings.exe";
 pub const CTL_EXE: &str = "mokuctl.exe";
+/// In the data folder: written by a failed `moku-setup /S /update` (one line: why), read and
+/// deleted by the island at its next start.
+pub const UPDATE_FAILED_MARKER: &str = "update-failed.txt";
 /// Shown in Apps & Features.
 pub const PUBLISHER: &str = "Moku contributors";
 

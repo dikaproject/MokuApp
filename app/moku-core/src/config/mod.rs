@@ -87,6 +87,7 @@ mod control;
 mod downloads;
 mod general;
 mod glance;
+mod hot_corners;
 mod ibadah;
 mod ipc;
 mod island;
@@ -99,6 +100,7 @@ mod onboarding;
 mod phone;
 mod power;
 mod prayer;
+mod quicklook;
 mod privacy;
 mod reminders;
 mod shelf;
@@ -120,6 +122,8 @@ pub use control::Control;
 pub use downloads::Downloads;
 pub use general::{General, Language};
 pub use glance::Glance;
+pub use hot_corners::{CornerAction, HotCorners};
+pub use quicklook::Quicklook;
 pub use ibadah::{AdzanSound, CountdownPill, Ibadah, MAX_PATH_CHARS as MAX_AUDIO_PATH_CHARS};
 pub use ipc::Ipc;
 pub use island::{Anchor, HideMode, Island, IslandStyle, MonitorChoice, MoveAside, OpenOn};
@@ -210,6 +214,8 @@ pub struct Config {
     pub notify_mirror: NotifyMirror,
     pub bmkg: Bmkg,
     pub glance: Glance,
+    pub hot_corners: HotCorners,
+    pub quicklook: Quicklook,
     pub ocr: Ocr,
     pub ai: Ai,
     pub phone: Phone,
@@ -257,6 +263,8 @@ impl Config {
             notify_mirror: NotifyMirror::from_toml(g(NotifyMirror::SECTION), &mut w),
             bmkg: Bmkg::from_toml(g(Bmkg::SECTION), &mut w),
             glance: Glance::from_toml(g(Glance::SECTION), &mut w),
+            hot_corners: HotCorners::from_toml(g(HotCorners::SECTION), &mut w),
+            quicklook: Quicklook::from_toml(g(Quicklook::SECTION), &mut w),
             ocr: Ocr::from_toml(g(Ocr::SECTION), &mut w),
             ai: Ai::from_toml(g(Ai::SECTION), &mut w),
             phone: Phone::from_toml(g(Phone::SECTION), &mut w),

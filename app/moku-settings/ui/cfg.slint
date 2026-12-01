@@ -1,11 +1,18 @@
 import { Form, Problems } from "form.slint";
 
+// One answer of the search box: a setting, and the sidebar page it is on.
+export struct SearchHit { title: string, detail: string, page: int }
+
 // The bridge to Rust: the form values, navigation state and the actions Rust implements.
 export global Cfg {
     in-out property <Form> f;
     in-out property <Problems> problems;
 
-    // Navigation: 0 Umum .. 9 Tentang.
+    // The search box above the sidebar and its answers (search.rs).
+    in-out property <string> query;
+    in property <[SearchHit]> hits;
+
+    // Navigation: 0 Umum .. 16 Tentang (SECTIONS in main.rs).
     in-out property <int> page: 0;
     // Bumped to rebuild the pages (after "Reset ke awal"), so text fields pick up new values.
     in-out property <int> epoch: 0;
@@ -29,6 +36,8 @@ export global Cfg {
 
     // Called after any edit of f; Rust validates, debounces (300 ms) and saves.
     callback commit();
+    // The text of the search box changed: Rust fills `hits`.
+    callback search(string);
     // Autostart is a registry value as well as a setting: Rust does both.
     callback set-autostart(bool);
     callback delete-data();

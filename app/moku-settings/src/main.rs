@@ -5,10 +5,10 @@
 //! * `persist.rs`  – load / save through the core's atomic writer
 //! * `app.rs`      – the callbacks behind the window (debounced save, autostart, wipe, onboarding)
 //! * `autostart.rs`, `data.rs`, `system.rs` – registry Run key, "delete all data", Windows helpers
-//! * `ui/*.slint`  – the window (sidebar + 12 pages) and the 6-step onboarding
+//! * `ui/*.slint`  – the window (sidebar + 17 pages in 4 groups) and the 6-step onboarding
 //!
-//! Flags (for testing): `--section <umum|island|tampilan|fitur|notifikasi|mokulink|pintasan|
-//! plugin|privasi|ai|memori|tentang>` opens that page; `--onboarding [--step 1..6]` shows the onboarding;
+//! Flags (for testing): `--section <umum|island|tampilan|pintasan|fitur|musik|hariini|ibadah|fokus|alat|
+//! sistem|notifikasi|agen|ai|memori|privasi|tentang>` opens that page; `--onboarding [--step 1..6]` shows the onboarding;
 //! `--confirm <delete|reset>` opens that confirmation dialog; `--size WxH` sets the window size;
 //! `--update-sample <state>` shows the Tentang "Pembaruan" card in a made-up state (screenshots).
 //! `MOKU_DATA_DIR` redirects the config / data folder; `MOKU_AUTOSTART_KEY` the Run key.
@@ -33,6 +33,8 @@ mod persist;
 mod placement_page;
 mod power;
 mod q_page;
+mod search;
+mod search_index;
 mod system;
 mod today_page;
 mod update_page;
@@ -41,16 +43,16 @@ use slint::ComponentHandle;
 
 slint::slint! {
     #[edition = "1.19"]
-    import { SettingsWindow, Cfg, Theme, Form, Problems, ClaudeCfg, CalendarCfg, CalUrl, PowerCfg, LauncherCfg, PlacementCfg, IbadahCfg, AgentsCfg, AgentRule, MirrorCfg, MirrorApp, TodayCfg, OcrCfg, AiCfg, AiFact, PhoneCfg } from "../ui/app.slint";
+    import { SettingsWindow, Cfg, SearchHit, Theme, Form, Problems, ClaudeCfg, CalendarCfg, CalUrl, PowerCfg, LauncherCfg, PlacementCfg, IbadahCfg, AgentsCfg, AgentRule, MirrorCfg, MirrorApp, TodayCfg, OcrCfg, AiCfg, AiFact, PhoneCfg } from "../ui/app.slint";
     import { UpdateCfg } from "../ui/pages-i.slint";
-    export { SettingsWindow, Cfg, Theme, Form, Problems, ClaudeCfg, CalendarCfg, CalUrl, UpdateCfg, PowerCfg, LauncherCfg, PlacementCfg, IbadahCfg, AgentsCfg, AgentRule, MirrorCfg, MirrorApp, TodayCfg, OcrCfg, AiCfg, AiFact, PhoneCfg }
+    export { SettingsWindow, Cfg, SearchHit, Theme, Form, Problems, ClaudeCfg, CalendarCfg, CalUrl, UpdateCfg, PowerCfg, LauncherCfg, PlacementCfg, IbadahCfg, AgentsCfg, AgentRule, MirrorCfg, MirrorApp, TodayCfg, OcrCfg, AiCfg, AiFact, PhoneCfg }
 }
 
 /// Page order in the sidebar (also the numbers accepted by `--section`).
-const SECTIONS: [&str; 12] = ["umum", "island", "tampilan", "fitur", "notifikasi", "mokulink", "pintasan", "plugin", "privasi", "ai", "memori", "tentang"];
+const SECTIONS: [&str; 17] = ["umum", "island", "tampilan", "pintasan", "fitur", "musik", "hariini", "ibadah", "fokus", "alat", "sistem", "notifikasi", "agen", "ai", "memori", "privasi", "tentang"];
 
 /// The sidebar index of "Tentang" (the last page: where the window lands after the onboarding was replayed).
-pub const ABOUT_PAGE: i32 = 11;
+pub const ABOUT_PAGE: i32 = 16;
 
 #[derive(Default)]
 struct Args {
@@ -83,7 +85,7 @@ fn parse_args() -> Args {
             "--section" => {
                 if let Some(v) = it.next() {
                     let v = v.to_lowercase();
-                    a.section = SECTIONS.iter().position(|s| *s == v).map(|i| i as i32).or_else(|| v.parse::<i32>().ok().filter(|n| (0..12).contains(n)));
+                    a.section = SECTIONS.iter().position(|s| *s == v).map(|i| i as i32).or_else(|| v.parse::<i32>().ok().filter(|n| (0..SECTIONS.len() as i32).contains(n)));
                 }
             }
             "--confirm" => {
@@ -141,6 +143,7 @@ fn main() -> Result<(), slint::PlatformError> {
     q_page::wire(&ui, moku_core::paths::config_file());
     today_page::wire(&ui, moku_core::paths::config_file());
     ocr_page::wire(&ui, &config);
+    search::wire(&ui);
     ai_page::wire(&ui, moku_core::paths::config_file());
     phone_page::wire(&ui, moku_core::paths::config_file());
 

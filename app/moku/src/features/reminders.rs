@@ -313,7 +313,7 @@ fn panel(app: &App) -> Node {
         cards.push(p);
     }
     if cards.is_empty() {
-        return placeholder(HEART, tr("Tidak ada pengingat aktif", "No reminders on"), tr("Nyalakan di Pengaturan → Fitur.", "Turn them on in Settings → Features."));
+        return placeholder(HEART, tr("Tidak ada pengingat aktif", "No reminders on"), tr("Nyalakan di Pengaturan → Fokus & pengingat.", "Turn them on in Settings → Fokus & pengingat."));
     }
     let mut body = vec![row(cards).gap(10.0).fill_w().align(Align::Stretch)];
     // The Hijri date, the Ramadan day / tomorrow's sunnah fast and the buka puasa countdown (track N).
