@@ -6,6 +6,18 @@ the section of the tagged version as the GitHub release notes.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-01
+
+Updating from 0.4.0 on shows what it is doing. This release is not code-signed yet.
+
+### Fixed
+
+- **Updating no longer leaves a silent gap.** The updater's installer used to run without a window, so for 10 to
+  30 seconds Moku was simply gone; starting the old Moku again in that gap made the installer wait on it, and the
+  new Moku then did not replace the one that was running. The installer now opens its window at once ("Memperbarui
+  Moku" with a progress bar), starts the new Moku when it is done and closes itself. If it fails, the window says why
+  and the previous Moku is started again.
+
 ## [0.4.0] - 2026-12-01
 
 A bigger update: settings split by feature and searchable, updates shown as a banner in the settings with a

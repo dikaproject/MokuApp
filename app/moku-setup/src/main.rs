@@ -5,7 +5,10 @@
 //! moku-setup.exe                      window: install (or update an existing installation)
 //! moku-setup.exe /S [/noautostart] [/nolaunch]
 //!                                     silent install (autostart on unless /noautostart)
-//! moku-setup.exe /S /update           silent update (the island's updater): keeps autostart as is
+//! moku-setup.exe /S /update           silent update: keeps autostart as is
+//! moku-setup.exe /update /go          update with its window and progress bar (what the island's
+//!                                     updater starts): keeps autostart as is, starts at once, starts
+//!                                     Moku again and closes itself
 //! moku-setup.exe --uninstall [/S [/deletedata]]
 //!                                     window (asks about user data) or silent (keeps it)
 //! ```
@@ -317,6 +320,7 @@ fn wire(ui: &SetupWindow, args: &Args, layout: Layout) {
     });
     let w = ui.as_weak();
     let uninstall = args.uninstall;
+    let update = args.update;
     let base = install_options(args);
     let no_launch = args.no_launch;
     g.on_start(move || {
@@ -360,14 +364,32 @@ fn wire(ui: &SetupWindow, args: &Args, layout: Layout) {
             let launched = r.is_ok() && !uninstall && !no_launch && launch(&layout);
             match &r {
                 Ok(()) => log("done"),
-                Err(e) => log(&format!("failed: {e}")),
+                Err(e) => {
+                    log(&format!("failed: {e}"));
+                    // The island stopped for this update: start the old one again, as the silent
+                    // update does, and leave the reason for its next start.
+                    if update && !uninstall {
+                        after_failed_update(&layout, e);
+                    }
+                }
             }
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(u) = w.upgrade() else { return };
                 let g = u.global::<Setup>();
                 g.set_launched(launched);
                 match r {
-                    Ok(()) => g.set_phase(2),
+                    Ok(()) => {
+                        g.set_phase(2);
+                        // An update that started Moku again has nothing left to say: close the window.
+                        if update && launched {
+                            let w = u.as_weak();
+                            slint::Timer::single_shot(Duration::from_millis(2500), move || {
+                                if let Some(u) = w.upgrade() {
+                                    let _ = u.hide();
+                                }
+                            });
+                        }
+                    }
                     Err(e) => {
                         g.set_error(e.into());
                         g.set_phase(3);
@@ -455,6 +477,10 @@ mod tests {
 
     #[test]
     fn command_lines() {
+        // What the island's updater starts: the window, started at once, autostart kept.
+        let a = args("/update /go");
+        assert!(a.update && a.go && !a.silent && !a.uninstall && !a.no_launch);
+        assert_eq!(install_options(&a).autostart, Autostart::Keep);
         let a = args("/S /update");
         assert!(a.silent && a.update && !a.uninstall);
         assert_eq!(install_options(&a).autostart, Autostart::Keep, "an update keeps autostart as it is");

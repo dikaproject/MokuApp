@@ -21,8 +21,10 @@
 //!   equals the `.sha256` file, and the `.sig` file is a valid ECDSA P-256 signature of that digest
 //!   by the key built into the program (`sig.rs`: the checksum alone only proves the download is
 //!   intact, the signature proves who made it). A release without a signature is never offered.
-//!   The installer is started with `/S /update`; it stops this island, swaps the program folder
-//!   and starts the new one. **When anything fails the offer stays** and the status says why in a
+//!   The installer is started with `/update /go`: its window opens at once ("Memperbarui Moku",
+//!   with a progress bar), stops this island, swaps the program folder, starts the new Moku and
+//!   closes itself. The window is there so the island going away is never a silent gap in which
+//!   the user starts the old Moku again. **When anything fails the offer stays** and the status says why in a
 //!   few fixed words ([`UpdateFailure`]: no connection, broken download, failed security check,
 //!   install failed), so the banner can offer "Coba lagi". If the installer itself fails after it
 //!   stopped the island it starts the old Moku again and leaves `update-failed.txt` in the data
@@ -486,7 +488,7 @@ fn download_verify_run_once(rel: &Release) -> Result<(), Failure> {
 
     // 3. Verify again from disk through a handle that denies writes, and keep it open until the
     //    installer has started, so the file that runs is the file that was checked.
-    run_verified(&exe, &expected, &check, &["/S", "/update"]).map_err(|e| {
+    run_verified(&exe, &expected, &check, &["/update", "/go"]).map_err(|e| {
         let _ = std::fs::remove_file(&exe);
         (if is_verification(&e) { UpdateFailure::Verify } else { UpdateFailure::Install }, e)
     })
