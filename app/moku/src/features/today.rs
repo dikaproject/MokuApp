@@ -4,14 +4,15 @@
 //! Open-Meteo for the configured city, Indonesian holidays, glance chips (exchange rate, air
 //! quality) and the latest BMKG alerts.
 //!
-//! * To-do: `%APPDATA%\Moku\todo.json` (via `moku_core::paths`, so `MOKU_DATA_DIR` applies), a
-//!   JSON array of `{id, text, done, due?, fired?}`. Written atomically; a corrupted file reads as
-//!   an empty list (the bad file is kept next to it as `todo.corrupt.json`), never a crash.
-//!   Items are added with the "Tambah to-do" field (typed into the panel through the core's text
-//!   input), `mokuctl todo add` or the launcher's `todo`; all three read a due time out of the
-//!   words ([`due`]: "rapat jam 3", "besok 09:00", "in 2 hours"). A to-do with a due time raises
-//!   a reminder pill (priority 85) with "Selesai" and "Tunda 10 m" ([`remind`]). Edit with the
-//!   pencil or a double-click, delete with ×.
+//! * To-do: the list itself (`todo.json`, ids, limits, adding) belongs to `features::tasks`, which
+//!   this tab, the launcher and `mokuctl todo add` all use; this file shows it and owns the
+//!   reminders. Items are added with the "Tambah to-do" field (typed into the panel through the
+//!   core's text input); the words are read by `tasks::entry`, which takes the due time from
+//!   [`due`] ("rapat jam 3", "besok 09:00", "in 2 hours"). A to-do with a due time raises a
+//!   reminder pill (priority 85) with "Selesai" and "Tunda 10 m" ([`remind`]). Edit with the
+//!   pencil or a double-click, delete with ×. With Mode tugas on every row has ▶ / ⏸ (the card's
+//!   `tasks.start:<id>` / `tasks.pause`) and the time spent on the task, formatted as in the card;
+//!   an add that is refused says why under the field and keeps the words.
 //! * Weather: a service thread asks Open-Meteo for the current temperature, weather code and the
 //!   hourly rain probability every 30 minutes (only while the feature and `today.weather` are
 //!   on). With no `latitude`/`longitude` in the config the city is geocoded first ([`place`]). The
@@ -21,23 +22,21 @@
 //!   have their own modules and only draw into this tab.
 //! * Nothing here blocks the UI thread: network in the service, one small file write per change.
 
-mod due;
+pub(crate) mod due;
 mod holiday;
 pub(crate) mod place;
 mod remind;
 
-use std::path::Path;
 use std::time::Duration;
 
 use chrono::{Datelike, Days, Local, NaiveDateTime, TimeZone};
 use moku_core::config::Units;
-use moku_core::ipc::Request;
-use serde::{Deserialize, Serialize};
 
+pub use super::tasks::store::Todo;
+use super::tasks::{self, AddError, card, entry, now_local, store, unix_now};
 use crate::activity::{Activity, HEADS_UP_SECS, priority};
 use crate::app::{App, Redraw, TimerId};
 use crate::i18n::{self, tr, tr_s};
-use crate::ipc_server::Reply;
 use crate::registry::*;
 use crate::services::ServiceCtx;
 use crate::ui::text_edit::Key;
@@ -50,9 +49,6 @@ const RETRY: Duration = Duration::from_secs(2 * 60);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Rain probability (%) that triggers the heads-up.
 const RAIN_ALERT_PCT: u8 = 60;
-/// Bounds for the to-do list (a pipe client could flood it).
-const MAX_TODOS: usize = 200;
-const MAX_TODO_CHARS: usize = 300;
 /// Rows of the to-do card; more are summarised as "+N lagi".
 const VISIBLE_TODOS: usize = 4;
 /// With the weather card (and its chips) above, the card has room for one row less.
@@ -66,108 +62,6 @@ const DUE_PRIORITY: u8 = 85;
 /// The text inputs of the card: their edits arrive as actions `today.add` / `today.edit`.
 const ADD_INPUT: &str = "today.add";
 const EDIT_INPUT: &str = "today.edit";
-
-// ---- to-do ------------------------------------------------------------------------------------
-
-fn is_false(b: &bool) -> bool {
-    !*b
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Todo {
-    /// Stable id for the click action (assigned when missing).
-    #[serde(default)]
-    pub id: u64,
-    pub text: String,
-    #[serde(default)]
-    pub done: bool,
-    /// When to remind (Unix seconds), read from the words ("rapat jam 3") or set by "Tunda".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub due: Option<i64>,
-    /// The reminder for `due` was shown (or dismissed): it is not raised again.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub fired: bool,
-}
-
-/// Parse `todo.json` text. `None` = not usable as a list at all; individual broken entries are
-/// dropped. Missing / duplicate ids are repaired.
-pub fn parse_todos(text: &str) -> Option<Vec<Todo>> {
-    let text = text.trim_start_matches('\u{feff}').trim();
-    if text.is_empty() {
-        return Some(vec![]);
-    }
-    let serde_json::Value::Array(items) = serde_json::from_str::<serde_json::Value>(text).ok()? else { return None };
-    let mut out: Vec<Todo> = items.into_iter().filter_map(|v| serde_json::from_value::<Todo>(v).ok()).filter(|t| !t.text.trim().is_empty()).collect();
-    out.truncate(MAX_TODOS);
-    let mut next = out.iter().map(|t| t.id).max().unwrap_or(0) + 1;
-    let mut seen = std::collections::HashSet::new();
-    for t in &mut out {
-        if t.id == 0 || !seen.insert(t.id) {
-            t.id = next;
-            seen.insert(next);
-            next += 1;
-        }
-    }
-    Some(out)
-}
-
-/// Load the list. Missing file → empty. Unreadable / corrupted → empty, with the bad file kept
-/// as `todo.corrupt.json` so nothing is lost silently.
-pub fn load_todos(path: &Path) -> Vec<Todo> {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) => {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                log_warn!("today: cannot read todo.json: {e}");
-            }
-            return vec![];
-        }
-    };
-    match parse_todos(&String::from_utf8_lossy(&bytes)) {
-        Some(v) => v,
-        None => {
-            log_warn!("today: todo.json is corrupted; starting with an empty list");
-            let _ = std::fs::rename(path, path.with_file_name("todo.corrupt.json"));
-            vec![]
-        }
-    }
-}
-
-/// The file's bytes.
-fn todos_json(todos: &[Todo]) -> Vec<u8> {
-    serde_json::to_vec_pretty(todos).unwrap_or_default()
-}
-
-/// Write the list atomically (temp file + rename).
-pub fn save_todos(path: &Path, todos: &[Todo]) -> std::io::Result<()> {
-    crate::persist::write_atomic(path, &todos_json(todos))
-}
-
-/// Append an item. Returns its id, or why it was refused.
-pub fn add_todo(todos: &mut Vec<Todo>, text: &str) -> Result<u64, &'static str> {
-    let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.is_empty() {
-        return Err("empty text");
-    }
-    if todos.len() >= MAX_TODOS {
-        return Err("to-do list is full");
-    }
-    let id = todos.iter().map(|t| t.id).max().unwrap_or(0) + 1;
-    todos.push(Todo { id, text: text.chars().take(MAX_TODO_CHARS).collect(), done: false, due: None, fired: false });
-    Ok(id)
-}
-
-/// Flip an item's done flag. Returns whether it exists.
-pub fn toggle_todo(todos: &mut [Todo], id: u64) -> bool {
-    match todos.iter_mut().find(|t| t.id == id) {
-        Some(t) => {
-            t.done = !t.done;
-            true
-        }
-        None => false,
-    }
-}
-
 
 // ---- weather ----------------------------------------------------------------------------------
 
@@ -301,112 +195,34 @@ pub fn fmt_temp(c: f64, units: Units) -> String {
 }
 
 
-// ---- to-do: add with a due time, edit, delete, snooze -----------------------------------------
+// ---- to-do: due times and the preview ---------------------------------------------------------
 
 /// Local wall-clock time of a Unix time.
 fn local_of(secs: i64) -> Option<NaiveDateTime> {
     Local.timestamp_opt(secs, 0).single().map(|d| d.naive_local())
 }
 
-/// Unix time of a local wall-clock time (the earlier one when the clock was set back).
-fn unix_of(dt: NaiveDateTime) -> Option<i64> {
-    Local.from_local_datetime(&dt).earliest().map(|d| d.timestamp())
-}
-
-fn unix_now() -> i64 {
-    chrono::Utc::now().timestamp()
-}
-
-fn now_local() -> NaiveDateTime {
-    Local::now().naive_local()
-}
-
-/// Append an item, reading a due time out of its words (`rapat jam 3` -> text `rapat`, due
-/// 15:00). Returns its id, or why it was refused.
-pub fn add_with_due(todos: &mut Vec<Todo>, text: &str, now: NaiveDateTime) -> Result<u64, &'static str> {
-    let capped: String = text.chars().take(MAX_TODO_CHARS * 2).collect();
-    let parsed = due::parse(&capped, now);
-    let id = add_todo(todos, &parsed.title)?;
-    if let (Some(d), Some(t)) = (parsed.due.and_then(unix_of), todos.last_mut()) {
-        t.due = Some(d);
-    }
-    Ok(id)
-}
-
-/// Replace an item's text; a due time in the new words replaces the old one (and arms the
-/// reminder again), no time in them keeps it. Returns whether the item exists.
-pub fn edit_todo(todos: &mut [Todo], id: u64, text: &str, now: NaiveDateTime) -> Result<bool, &'static str> {
-    let capped: String = text.chars().take(MAX_TODO_CHARS * 2).collect();
-    let parsed = due::parse(&capped, now);
-    let title: String = parsed.title.split_whitespace().collect::<Vec<_>>().join(" ");
-    if title.is_empty() {
-        return Err("empty text");
-    }
-    let Some(t) = todos.iter_mut().find(|t| t.id == id) else { return Ok(false) };
-    t.text = title.chars().take(MAX_TODO_CHARS).collect();
-    if let Some(d) = parsed.due.and_then(unix_of) {
-        t.due = Some(d);
-        t.fired = false;
-    }
-    Ok(true)
-}
-
-/// Remove an item. Returns whether it existed.
-pub fn delete_todo(todos: &mut Vec<Todo>, id: u64) -> bool {
-    let n = todos.len();
-    todos.retain(|t| t.id != id);
-    todos.len() != n
-}
-
-/// Forget an item's due time.
-pub fn clear_due(todos: &mut [Todo], id: u64) -> bool {
-    match todos.iter_mut().find(|t| t.id == id) {
-        Some(t) => {
-            t.due = None;
-            t.fired = false;
-            true
-        }
-        None => false,
-    }
-}
-
-/// "Tunda": remind again `minutes` from `now`.
-pub fn snooze_todo(todos: &mut [Todo], id: u64, now: i64, minutes: i64) -> bool {
-    match todos.iter_mut().find(|t| t.id == id) {
-        Some(t) => {
-            t.due = Some(now + minutes * 60);
-            t.fired = false;
-            true
-        }
-        None => false,
-    }
-}
-
-/// The reminder was shown or dismissed: do not raise it again for this due time.
-pub fn mark_fired(todos: &mut [Todo], id: u64) -> bool {
-    match todos.iter_mut().find(|t| t.id == id) {
-        Some(t) => {
-            t.fired = true;
-            true
-        }
-        None => false,
-    }
-}
-
-/// What the words would become: the text and the label of the due time (`Hari ini 15.00`), when
-/// there is one. For the preview under the field and in the launcher.
-pub fn preview(text: &str) -> Option<(String, String)> {
+/// What `tasks::add` would store for the words, without adding anything: the title exactly as it is stored (empty:
+/// the add is refused) and the label of the due time (`Hari ini 15.00`), when there is one. `extract`: `@client` and
+/// `~estimate` leave the title (`tasks::extracts_words`). For the launcher's row.
+pub fn preview_add(text: &str, extract: bool) -> (String, Option<String>) {
     let now = now_local();
-    let p = due::parse(text, now);
-    p.due.map(|d| (p.title, due::label(d, now, i18n::is_english())))
+    let e = tasks::read_with(extract, text, now);
+    let label = e.due.and_then(local_of).map(|due| due::label(due, now, i18n::is_english()));
+    (store::name_of(&e), label)
+}
+
+/// What the words would become: the title and the label of the due time (`Hari ini 15.00`), when
+/// there is one. For the preview under the field. `extract` as in [`preview_add`].
+pub fn preview(text: &str, extract: bool) -> Option<(String, String)> {
+    let (title, label) = preview_add(text, extract);
+    Some((title, label?))
 }
 
 // ---- feature state ----------------------------------------------------------------------------
 
 #[derive(Default)]
 pub struct TodayState {
-    todos: Vec<Todo>,
-    loaded: bool,
     weather: Option<Weather>,
     /// The weather service failed on its last try.
     weather_failed: bool,
@@ -421,6 +237,9 @@ pub struct TodayState {
     remind_timer: Option<TimerId>,
     /// The to-do being edited in place.
     editing: Option<u64>,
+    /// Why the last add from the field was refused (list full, no name): shown under the field, with the
+    /// typed words kept, until the user types again, leaves the field, cancels or adds.
+    add_error: Option<AddError>,
     /// `hold_panel(true)` is in force: a text input of the card has the keyboard.
     holding: bool,
 }
@@ -439,14 +258,13 @@ pub fn register(r: &mut Registry) {
     r.on_action("today", on_action);
     r.on_config(on_config);
     r.on_event(|app, ev| match ev {
-        // "Hapus semua data": the settings app deletes todo.json right after.
+        // "Hapus semua data": the list is emptied by `tasks` (registered before this, so it is gone
+        // already); the reminder and the edit in progress go too.
         AppEvent::DataCleared => {
-            app.cancel_save("today");
             let st = app.state_mut::<TodayState>();
-            st.todos.clear();
-            st.loaded = true;
             st.reminding = None;
             st.editing = None;
+            st.add_error = None;
             app.clear_activity("today.due");
             holiday::on_data_cleared(app);
             reschedule(app);
@@ -457,7 +275,6 @@ pub fn register(r: &mut Registry) {
         AppEvent::TabHidden("today") => leave_inputs(app),
         _ => {}
     });
-    r.add_ipc_handler(IpcKind::Todo, on_todo);
     r.add_service(ServiceSpec { name: "weather", enabled: |c| c.today.enabled && c.today.weather, run: weather_service });
     holiday::register(r);
 }
@@ -476,52 +293,20 @@ pub fn geocoded(app: &App) -> Option<(String, f64, f64)> {
     app.state::<TodayState>().geo.clone().filter(|g| g.0 == t.city)
 }
 
-/// Read-only view for "Tanya AI" (`features/ai`), asked only when the user turned that source on:
-/// the to-dos that are not done yet, each as one line with its due time when it has one (see
-/// [`ai_todo_line`]), and the weather as `(°C, WMO code)`. Reads the list from disk when the tab
-/// never loaded it.
-pub fn ai_view(app: &App) -> (Vec<String>, Option<(f64, i64)>) {
-    let st = app.state::<TodayState>();
-    let todos = if st.loaded { st.todos.clone() } else { load_todos(&moku_core::paths::todo_file()) };
-    let (now, english) = (Local::now(), i18n::is_english());
-    let open = todos.into_iter().filter(|t| !t.done).map(|t| ai_todo_line(&t.text, t.due, now, english)).collect();
-    (open, st.weather.as_ref().map(|w| (w.temp_c, w.code)))
+/// The weather as `(°C, WMO code)`, for "Tanya AI" (`tasks::ai_view`) when the user turned that source on.
+pub(crate) fn weather_reading(app: &App) -> Option<(f64, i64)> {
+    app.state::<TodayState>().weather.as_ref().map(|w| (w.temp_c, w.code))
 }
 
-/// The longest line the AI context keeps per to-do (`features/ai/context.rs` cuts at 80).
-const AI_TODO_CHARS: usize = 80;
-
-/// One open to-do as the AI reads it: the title, then the due time in brackets when it has one,
-/// `Kirim laporan (tenggat 09:00)` for today and `... (due 2026-11-26 09:00)` for another day (the
-/// context already tells it today's date). The title is cut first, so a long one never pushes the
-/// due time out of the context's own length cap. Pure.
-pub(crate) fn ai_todo_line(text: &str, due: Option<i64>, now: chrono::DateTime<Local>, english: bool) -> String {
-    let title = moku_core::aimem::clean(text);
-    let Some(due) = due.and_then(|d| Local.timestamp_opt(d, 0).single()) else {
-        return title;
-    };
-    let when = if due.date_naive() == now.date_naive() { due.format("%H:%M").to_string() } else { due.format("%Y-%m-%d %H:%M").to_string() };
-    let suffix = format!(" ({} {when})", if english { "due" } else { "tenggat" });
-    let room = AI_TODO_CHARS.saturating_sub(suffix.chars().count());
-    let title = if title.chars().count() > room { format!("{}…", title.chars().take(room.saturating_sub(1)).collect::<String>()) } else { title };
-    format!("{title}{suffix}")
-}
-
-fn ensure_loaded(app: &mut App) {
-    let st = app.state_mut::<TodayState>();
-    if !st.loaded {
-        st.loaded = true;
-        st.todos = load_todos(&moku_core::paths::todo_file());
-    }
-}
-
-/// Save the list soon (debounced, written off the UI thread; flushed on exit).
-fn save(app: &mut App) {
-    app.save_later("today", |app| Some((moku_core::paths::todo_file(), todos_json(&app.state::<TodayState>().todos))));
+/// The list changed (a task added, edited, done, deleted ...): remind for what is due now, and
+/// redraw the tab. `tasks::changed` calls this after it saved.
+pub(crate) fn todos_changed(app: &mut App) {
+    reschedule(app);
+    app.request_redraw(Redraw::Tab("today"));
 }
 
 fn on_config(app: &mut App) {
-    ensure_loaded(app);
+    tasks::ensure_loaded(app);
     let t = app.config().today.clone();
     let key = (t.city.clone(), t.latitude.map(f64::to_bits), t.longitude.map(f64::to_bits));
     let st = app.state_mut::<TodayState>();
@@ -546,29 +331,6 @@ fn on_config(app: &mut App) {
     app.request_redraw(Redraw::Tab("today"));
 }
 
-/// Add a to-do from another feature (the launcher's `todo <text>`); saved like any other, with
-/// its due time read from the words.
-pub fn add(app: &mut App, text: &str) -> Result<(), &'static str> {
-    add_text(app, text).map(|_| ())
-}
-
-fn add_text(app: &mut App, text: &str) -> Result<u64, &'static str> {
-    ensure_loaded(app);
-    let id = add_with_due(&mut app.state_mut::<TodayState>().todos, text, now_local())?;
-    save(app);
-    reschedule(app);
-    app.request_redraw(Redraw::Tab("today"));
-    Ok(id)
-}
-
-fn on_todo(app: &mut App, req: Request, reply: Reply) {
-    let Request::Todo { add } = req else { return };
-    match add_text(app, &add) {
-        Ok(_) => reply.ok(),
-        Err(e) => reply.error(e),
-    }
-}
-
 // ---- actions ----------------------------------------------------------------------------------
 
 fn on_action(app: &mut App, ev: &ActionEvent) {
@@ -579,7 +341,10 @@ fn on_action(app: &mut App, ev: &ActionEvent) {
             cancel_edit(app);
             begin_input(app, ADD_INPUT);
         }
-        ("add", ActionKind::Edited) => app.request_redraw(Redraw::Tab("today")),
+        ("add", ActionKind::Edited) => {
+            app.state_mut::<TodayState>().add_error = None;
+            app.request_redraw(Redraw::Tab("today"));
+        }
         ("add", ActionKind::Key(k)) => match k.key {
             Key::Enter => commit_add(app),
             Key::Escape => {
@@ -616,43 +381,31 @@ fn on_action(app: &mut App, ev: &ActionEvent) {
         ("edit_cancel", ActionKind::Click) => cancel_edit(app),
         ("clear_due", ActionKind::Click) => {
             if let Some(id) = app.state::<TodayState>().editing {
-                ensure_loaded(app);
-                if clear_due(&mut app.state_mut::<TodayState>().todos, id) {
-                    save(app);
-                    reschedule(app);
-                    app.request_redraw(Redraw::Tab("today"));
+                if store::clear_due(tasks::todos_mut(app), id) {
+                    tasks::changed(app);
                 }
             }
         }
         ("todo", ActionKind::Click) => {
             if let Some(id) = id {
-                ensure_loaded(app);
-                if toggle_todo(&mut app.state_mut::<TodayState>().todos, id) {
-                    save(app);
-                    reschedule(app);
-                    app.request_redraw(Redraw::Tab("today"));
+                if store::toggle_done(tasks::todos_mut(app), id, unix_now()) {
+                    tasks::changed(app);
                 }
             }
         }
         ("del", ActionKind::Click) => {
             if let Some(id) = id {
-                ensure_loaded(app);
                 if app.state::<TodayState>().editing == Some(id) {
                     cancel_edit(app);
                 }
-                if delete_todo(&mut app.state_mut::<TodayState>().todos, id) {
-                    save(app);
-                    reschedule(app);
-                    app.request_redraw(Redraw::Tab("today"));
+                if store::delete(tasks::todos_mut(app), id) {
+                    tasks::changed(app);
                 }
             }
         }
         ("clear_done", ActionKind::Click) => {
-            ensure_loaded(app);
-            app.state_mut::<TodayState>().todos.retain(|t| !t.done);
-            save(app);
-            reschedule(app);
-            app.request_redraw(Redraw::Tab("today"));
+            tasks::todos_mut(app).retain(|t| !t.done);
+            tasks::changed(app);
         }
         // The reminder pill.
         ("due_done", ActionKind::Click) => finish_reminder(app, Finish::Done),
@@ -666,17 +419,12 @@ fn on_action(app: &mut App, ev: &ActionEvent) {
         }
         // Test hook: a to-do that is due right now, through the real reminder path.
         ("sample_due", ActionKind::Click) => {
-            ensure_loaded(app);
-            let now = unix_now();
-            let st = app.state_mut::<TodayState>();
-            if let Ok(id) = add_todo(&mut st.todos, tr("Kirim laporan mingguan", "Send the weekly report")) {
-                if let Some(t) = st.todos.iter_mut().find(|t| t.id == id) {
-                    t.due = Some(now);
+            if let Ok(id) = tasks::add(app, tr("Kirim laporan mingguan", "Send the weekly report")) {
+                if let Some(t) = tasks::todos_mut(app).iter_mut().find(|t| t.id == id) {
+                    t.due = Some(unix_now());
                 }
+                tasks::changed(app);
             }
-            save(app);
-            reschedule(app);
-            app.request_redraw(Redraw::Tab("today"));
         }
         // Test hook: invented holidays (`today.sample_holiday`, `:today`).
         ("sample_holiday", ActionKind::Click) => holiday::sample(app, ev.arg().unwrap_or("eve")),
@@ -698,12 +446,14 @@ fn begin_input(app: &mut App, id: &str) {
 }
 
 /// Let go of the keyboard (`blur`: it is still ours; false when the core already released it) and
-/// of the panel hold; the panel closes now if the pointer is outside.
+/// of the panel hold; the panel closes now if the pointer is outside. A refusal the field was showing goes
+/// with it (the typed words stay): it was about the add that has been left.
 fn end_input(app: &mut App, blur: bool) {
     if blur {
         app.blur_input();
     }
     let st = app.state_mut::<TodayState>();
+    st.add_error = None;
     if st.holding {
         st.holding = false;
         app.hold_panel(false);
@@ -720,21 +470,21 @@ fn leave_inputs(app: &mut App) {
     }
 }
 
+/// Enter in the "Tambah to-do" field. Added: the field is empty again. Refused (list full, no name left): the
+/// words stay and the field says why ([`add_field_view`]).
 fn commit_add(app: &mut App) {
     let text = app.input(ADD_INPUT).text().to_string();
-    if text.trim().is_empty() {
-        return;
-    }
-    // A full list keeps the draft (the field tells why through the unchanged text).
-    if add_text(app, &text).is_ok() {
+    let added = tasks::add(app, &text);
+    if added.is_ok() {
         app.input_mut(ADD_INPUT).clear();
     }
+    app.state_mut::<TodayState>().add_error = added.err();
     app.request_redraw(Redraw::Tab("today"));
 }
 
 fn start_edit(app: &mut App, id: u64) {
-    ensure_loaded(app);
-    let Some(text) = app.state::<TodayState>().todos.iter().find(|t| t.id == id).map(|t| t.text.clone()) else { return };
+    tasks::ensure_loaded(app);
+    let Some(text) = tasks::todos(app).iter().find(|t| t.id == id).map(|t| t.text.clone()) else { return };
     app.state_mut::<TodayState>().editing = Some(id);
     app.input_mut(EDIT_INPUT).set_text(&text);
     begin_input(app, EDIT_INPUT);
@@ -742,15 +492,27 @@ fn start_edit(app: &mut App, id: u64) {
 
 fn save_edit(app: &mut App) {
     let Some(id) = app.state::<TodayState>().editing else { return };
-    let text = app.input(EDIT_INPUT).text().to_string();
-    ensure_loaded(app);
-    if edit_todo(&mut app.state_mut::<TodayState>().todos, id, &text, now_local()).is_ok_and(|found| found) {
-        save(app);
-        reschedule(app);
+    let typed = app.input(EDIT_INPUT).text().to_string();
+    let extract = tasks::extracts_words(app);
+    if apply_edit(tasks::todos_mut(app), id, &typed, extract, now_local()) {
+        tasks::changed(app);
     }
     app.state_mut::<TodayState>().editing = None;
     end_input(app, true);
     app.request_redraw(Redraw::Tab("today"));
+}
+
+/// Put the edit field's words over task `id`. Returns whether the list changed. Words that are the ones the task
+/// already has change nothing: reading them again would pull an `@client`, a `~estimate` or a time out of a title
+/// that kept them (a title written with Mode tugas off) and change a task the user only looked at. Nothing changes
+/// either when no name is left or the task is gone. Pure.
+fn apply_edit(todos: &mut [Todo], id: u64, typed: &str, extract: bool, now: NaiveDateTime) -> bool {
+    let words = typed.split_whitespace().collect::<Vec<_>>().join(" ");
+    if todos.iter().any(|t| t.id == id && t.text == words) {
+        return false;
+    }
+    let e = if extract { entry::parse(typed, now) } else { entry::parse_due_only(typed, now) };
+    store::edit(todos, id, &e).is_ok_and(|found| found)
 }
 
 fn cancel_edit(app: &mut App) {
@@ -772,27 +534,26 @@ enum Finish {
 
 /// Selesai / Tunda 10 m / the cross on the pill.
 fn finish_reminder(app: &mut App, how: Finish) {
-    ensure_loaded(app);
     let Some((id, _)) = app.state_mut::<TodayState>().reminding.take() else { return };
     let now = unix_now();
-    let st = app.state_mut::<TodayState>();
+    let todos = tasks::todos_mut(app);
     match how {
         Finish::Done => {
-            if let Some(t) = st.todos.iter_mut().find(|t| t.id == id) {
-                t.done = true;
-                t.fired = true;
+            if store::set_done(todos, id, true, now) {
+                store::mark_fired(todos, id);
             }
         }
         Finish::Snooze => {
-            snooze_todo(&mut st.todos, id, now, remind::SNOOZE_MIN);
+            store::snooze(todos, id, now, remind::SNOOZE_MIN);
         }
         Finish::Dismiss => {
-            mark_fired(&mut st.todos, id);
+            store::mark_fired(todos, id);
         }
     }
     app.clear_activity("today.due");
-    save(app);
-    reschedule(app);
+    // Not `tasks::save`: a task finished here may be the one that runs, and only `changed` closes its session
+    // (and the focus link, a pending "Lanjutkan"). It saves and reschedules the reminders too.
+    tasks::changed(app);
     app.request_redraw(Redraw::All);
 }
 
@@ -807,29 +568,27 @@ fn reschedule(app: &mut App) {
         app.clear_activity("today.due");
         return;
     }
-    ensure_loaded(app);
+    tasks::ensure_loaded(app);
     let now = unix_now();
-    let st = app.state_mut::<TodayState>();
     // The pill that has been up too long counts as dismissed; one whose to-do was finished,
     // deleted or moved to another time goes away.
-    if let Some((id, since)) = st.reminding {
-        let still = st.todos.iter().any(|t| t.id == id && !t.done && !t.fired && t.due.is_some_and(|d| d <= now));
+    if let Some((id, since)) = app.state::<TodayState>().reminding {
+        let still = tasks::todos(app).iter().any(|t| t.id == id && !t.done && !t.fired && t.due.is_some_and(|d| d <= now));
         if !still {
-            st.reminding = None;
+            app.state_mut::<TodayState>().reminding = None;
         } else if now - since >= remind::SHOW_SECS {
-            mark_fired(&mut st.todos, id);
-            st.reminding = None;
-            save(app);
+            store::mark_fired(tasks::todos_mut(app), id);
+            app.state_mut::<TodayState>().reminding = None;
+            tasks::save(app);
         }
     }
-    let st = app.state_mut::<TodayState>();
-    if st.reminding.is_none() {
-        if let Some(id) = remind::pick(&st.todos, now) {
-            st.reminding = Some((id, now));
+    if app.state::<TodayState>().reminding.is_none() {
+        if let Some(id) = remind::pick(tasks::todos(app), now) {
+            app.state_mut::<TodayState>().reminding = Some((id, now));
         }
     }
-    let showing = st.reminding;
-    let next = remind::next_in(&st.todos, now);
+    let showing = app.state::<TodayState>().reminding;
+    let next = remind::next_in(tasks::todos(app), now);
     match showing {
         Some(_) => {
             if !app.has_activity("today.due") {
@@ -867,8 +626,7 @@ fn shown_text(app: &App, text: &str) -> String {
 }
 
 fn due_pill(app: &App) -> Node {
-    let st = app.state::<TodayState>();
-    let Some(t) = st.reminding.and_then(|(id, _)| st.todos.iter().find(|t| t.id == id)) else { return empty() };
+    let Some(t) = app.state::<TodayState>().reminding.and_then(|(id, _)| tasks::todos(app).iter().find(|t| t.id == id)) else { return empty() };
     let when = t.due.and_then(local_of).map(|d| i18n::clock(&d)).unwrap_or_default();
     let body = col([text(shown_text(app, &t.text)).semibold().max_w(250.0), caption(format!("To-do · {when}"))]).gap(0.0);
     row([
@@ -970,22 +728,43 @@ fn due_text(t: &Todo, now: i64) -> Option<(String, Rgba)> {
     Some((label, c))
 }
 
-fn todo_row(t: &Todo, now: i64) -> Node {
+/// What a row shows of a task's time while Mode tugas is on (`None`: the 0.4 row, no button and no time).
+#[derive(Clone, Copy)]
+struct Time {
+    /// This task is the one that runs.
+    running: bool,
+    /// Seconds spent on it (`tasks::spent`).
+    spent: i64,
+    accent: Rgba,
+}
+
+/// ▶ or ⏸ of a row, with the card's actions: `tasks.start:<id>` and `tasks.pause`.
+fn run_button(id: u64, running: bool, accent: Rgba) -> Node {
+    let glyph = icons::solid(if running { icons::PAUSE } else { icons::PLAY });
+    let (action, name) = if running { ("tasks.pause".to_string(), tr("Jeda", "Pause")) } else { (format!("tasks.start:{id}"), tr("Mulai", "Start")) };
+    stack([icon(glyph).font_size(10.0)]).size(22.0, 22.0).bg(if running { accent } else { color::FILL2 }).capsule().action(action).name(name)
+}
+
+fn todo_row(t: &Todo, now: i64, time: Option<Time>) -> Node {
     let c = if t.done { color::TEXT3 } else { color::WHITE };
     let mut body = vec![text(t.text.clone()).color(c)];
     let due = due_text(t, now);
     if let Some((label, lc)) = &due {
         body.push(caption(label.clone()).color(*lc));
     }
-    row([
-        stack([checkbox(t.done)]).size(24.0, 24.0).action(format!("today.todo:{}", t.id)).name(tr("Selesai", "Done")),
-        col(body).gap(0.0).grow(1.0).action(format!("today.row:{}", t.id)),
-        row_button(PENCIL, format!("today.edit_start:{}", t.id), tr("Ubah", "Edit")),
-        row_button(icons::CLOSE, format!("today.del:{}", t.id), tr("Hapus", "Delete")),
-    ])
-    .gap(4.0)
-    .fill_w()
-    .h(if due.is_some() { 34.0 } else { 26.0 })
+    let mut kids = vec![stack([checkbox(t.done)]).size(24.0, 24.0).action(format!("today.todo:{}", t.id)).name(tr("Selesai", "Done"))];
+    // A done task cannot be started again from here (the card opens it first); its time still shows.
+    if let Some(tm) = time.filter(|_| !t.done) {
+        kids.push(run_button(t.id, tm.running, tm.accent));
+    }
+    kids.push(col(body).gap(0.0).grow(1.0).action(format!("today.row:{}", t.id)));
+    if let Some(tm) = time {
+        let shade = if t.done || tm.spent < 30 { color::TEXT3 } else { color::TEXT2 };
+        kids.push(text(card::spent_text(tm.spent, i18n::is_english())).font_size(12.0).color(shade));
+    }
+    kids.push(row_button(PENCIL, format!("today.edit_start:{}", t.id), tr("Ubah", "Edit")));
+    kids.push(row_button(icons::CLOSE, format!("today.del:{}", t.id), tr("Hapus", "Delete")));
+    row(kids).gap(4.0).fill_w().h(if due.is_some() { 34.0 } else { 26.0 })
 }
 
 /// The row being edited: the field with Simpan / Batal, and what the reminder is now.
@@ -1000,7 +779,7 @@ fn edit_row(app: &App, t: &Todo, now: i64) -> Node {
             .radius(10.0),
     ];
     // What the typed words say, else what the reminder is now.
-    let typed = preview(app.input(EDIT_INPUT).text()).map(|(_, label)| label);
+    let typed = preview(app.input(EDIT_INPUT).text(), tasks::extracts_words(app)).map(|(_, label)| label);
     match (typed, due_text(t, now)) {
         (Some(label), _) => kids.push(caption(tr_s(format!("Pengingat baru: {label}"), format!("New reminder: {label}"))).color(app.base_accent())),
         (None, Some((label, _))) => kids.push(row([caption(tr_s(format!("Pengingat: {label}"), format!("Reminder: {label}"))), spacer(), text(tr("Hapus waktu", "Remove time")).font_size(11.0).tertiary().pad_xy(4.0, 2.0).action("today.clear_due")]).fill_w()),
@@ -1009,11 +788,16 @@ fn edit_row(app: &App, t: &Todo, now: i64) -> Node {
     col(kids).gap(2.0).fill_w()
 }
 
-/// "+ Tambah to-do" with a live preview of the due time it understood.
+/// "+ Tambah to-do" with a live preview of the due time it understood, or why the last add was refused.
 fn add_field(app: &App) -> Node {
-    let edit = app.input(ADD_INPUT);
     let focused = app.focused_input() == Some(ADD_INPUT);
-    let accent = app.base_accent();
+    add_field_view(app.input(ADD_INPUT), focused, app.base_accent(), tasks::extracts_words(app), app.state::<TodayState>().add_error)
+}
+
+/// The field and the line under it: the reason an add was refused (it keeps the typed words in the field), else
+/// the hint of an empty focused field, else the time the typed words would be reminded at. `extract`: `@client`
+/// and `~estimate` leave the title (`tasks::extracts_words`).
+fn add_field_view(edit: &TextEdit, focused: bool, accent: Rgba, extract: bool, error: Option<AddError>) -> Node {
     let field = row([
         icon(icons::ADD).font_size(12.0).color(if focused { accent } else { color::TEXT2 }),
         text_input(ADD_INPUT, edit).placeholder(tr("Tambah to-do…", "Add a to-do…")).font_size(13.0).accent(accent).grow(1.0),
@@ -1024,10 +808,12 @@ fn add_field(app: &App) -> Node {
     .bg(color::FILL2)
     .radius(10.0)
     .action(ADD_INPUT);
-    let hint = if edit.is_empty() {
+    let hint = if let Some(e) = error {
+        Some(caption(e.text()).color(color::RED).lines(2))
+    } else if edit.is_empty() {
         focused.then(|| caption(tr("mis. rapat jam 3 · besok 09:00 · 2 jam lagi", "e.g. meeting 3pm · tomorrow 9am · in 2 hours")))
     } else {
-        preview(edit.text()).map(|(_, label)| caption(tr_s(format!("Pengingat: {label}"), format!("Reminder: {label}"))).color(accent))
+        preview(edit.text(), extract).map(|(_, label)| caption(tr_s(format!("Pengingat: {label}"), format!("Reminder: {label}"))).color(accent))
     };
     match hint {
         Some(h) => col([field, h]).gap(3.0).fill_w(),
@@ -1038,8 +824,9 @@ fn add_field(app: &App) -> Node {
 fn todo_card(app: &App, visible: usize) -> Node {
     let st = app.state::<TodayState>();
     let now = unix_now();
-    let mut pending: Vec<&Todo> = st.todos.iter().filter(|t| !t.done).collect();
-    let done: Vec<&Todo> = st.todos.iter().filter(|t| t.done).collect();
+    let todos = tasks::todos(app);
+    let mut pending: Vec<&Todo> = todos.iter().filter(|t| !t.done).collect();
+    let done: Vec<&Todo> = todos.iter().filter(|t| t.done).collect();
     let any_done = !done.is_empty();
     pending.extend(done);
     let mut kids = vec![row([label(tr("To-do hari ini", "To-dos today")), spacer(), if any_done { text(tr("Hapus selesai", "Clear done")).font_size(11.0).tertiary().pad_xy(4.0, 2.0).action("today.clear_done") } else { empty() }]).fill_w()];
@@ -1056,8 +843,14 @@ fn todo_card(app: &App, visible: usize) -> Node {
         );
     }
     let hidden = pending.len().saturating_sub(visible);
+    // With Mode tugas off the list is the 0.4 to-do: nothing starts, so no button and no time.
+    let (tracking, running, accent) = (tasks::tracking(app), tasks::running(app), app.base_accent());
     for t in pending.into_iter().take(visible) {
-        kids.push(if st.editing == Some(t.id) { edit_row(app, t, now) } else { todo_row(t, now) });
+        kids.push(if st.editing == Some(t.id) {
+            edit_row(app, t, now)
+        } else {
+            todo_row(t, now, tracking.then(|| Time { running: running == Some(t.id), spent: tasks::spent(app, t.id, now), accent }))
+        });
     }
     if hidden > 0 {
         kids.push(caption(tr_s(format!("+{hidden} lainnya"), format!("+{hidden} more"))));
@@ -1265,113 +1058,7 @@ mod fit_tests {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("moku-today-test-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
-    #[test]
-    fn the_ai_sees_open_todos_with_their_due_time() {
-        let at = |y, mo, d, h, mi| Local.with_ymd_and_hms(y, mo, d, h, mi, 0).unwrap();
-        let now = at(2026, 11, 25, 8, 0);
-        let ts = |dt: chrono::DateTime<Local>| Some(dt.timestamp());
-        // No due time: just the title (cleaned), as before.
-        assert_eq!(ai_todo_line("  Beli\tkopi ", None, now, false), "Beli kopi");
-        // Today: the clock only. Another day: the date as well. The word follows the language.
-        assert_eq!(ai_todo_line("Kirim laporan", ts(at(2026, 11, 25, 9, 0)), now, false), "Kirim laporan (tenggat 09:00)");
-        assert_eq!(ai_todo_line("Send report", ts(at(2026, 11, 26, 15, 30)), now, true), "Send report (due 2026-11-26 15:30)");
-        // A long title is cut, never the due time, and the line stays within the context's cap.
-        let long = ai_todo_line(&"x".repeat(300), ts(at(2026, 11, 26, 9, 0)), now, true);
-        assert!(long.ends_with("(due 2026-11-26 09:00)") && long.contains('…'), "{long}");
-        assert!(long.chars().count() <= AI_TODO_CHARS, "{}", long.chars().count());
-        // An unusable timestamp is no due time.
-        assert_eq!(ai_todo_line("a", Some(i64::MAX), now, true), "a");
-    }
-
-    #[test]
-    fn todo_roundtrip() {
-        let dir = temp_dir("roundtrip");
-        let path = dir.join("todo.json");
-        assert!(load_todos(&path).is_empty(), "no file = empty list");
-
-        let mut list = vec![];
-        let a = add_todo(&mut list, "  Bayar   tagihan\tinternet ").unwrap();
-        let b = add_todo(&mut list, "Review PR #214").unwrap();
-        assert_eq!(list[0].text, "Bayar tagihan internet", "whitespace is normalised");
-        assert_ne!(a, b);
-        assert!(toggle_todo(&mut list, a));
-        assert!(!toggle_todo(&mut list, 999));
-        save_todos(&path, &list).unwrap();
-        assert!(!path.with_extension("json.tmp").exists(), "temp file is renamed away");
-
-        let back = load_todos(&path);
-        assert_eq!(back, list);
-        assert!(back[0].done && !back[1].done);
-
-        // Toggling twice restores; a new item's id is the highest id + 1.
-        let mut back = back;
-        toggle_todo(&mut back, a);
-        assert!(!back[0].done);
-        back.retain(|t| t.id != b);
-        assert_eq!(add_todo(&mut back, "baru").unwrap(), a + 1);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn corrupted_todo_file_is_an_empty_list_not_a_crash() {
-        let dir = temp_dir("corrupt");
-        let path = dir.join("todo.json");
-        std::fs::write(&path, "{ this is not json ]").unwrap();
-        assert!(load_todos(&path).is_empty());
-        assert!(dir.join("todo.corrupt.json").exists(), "the bad file is kept aside");
-        assert!(!path.exists());
-        // The list works again afterwards.
-        let mut l = vec![];
-        add_todo(&mut l, "ok").unwrap();
-        save_todos(&path, &l).unwrap();
-        assert_eq!(load_todos(&path).len(), 1);
-
-        // Wrong shape, binary junk, BOM, empty file.
-        std::fs::write(&path, r#"{"items": []}"#).unwrap();
-        assert!(load_todos(&path).is_empty());
-        std::fs::write(&path, [0xffu8, 0xfe, 0x00, 0x12]).unwrap();
-        assert!(load_todos(&path).is_empty());
-        std::fs::write(&path, "\u{feff}[]").unwrap();
-        assert_eq!(load_todos(&path), vec![]);
-        std::fs::write(&path, "").unwrap();
-        assert_eq!(load_todos(&path), vec![]);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn todo_file_with_bad_entries_keeps_the_good_ones_and_repairs_ids() {
-        let parsed = parse_todos(r#"[{"text":"a","done":true,"id":4}, 7, {"text":""}, {"nope":1}, {"text":"b"}, {"text":"c","id":4}]"#).unwrap();
-        assert_eq!(parsed.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
-        assert!(parsed[0].done);
-        let ids: std::collections::HashSet<u64> = parsed.iter().map(|t| t.id).collect();
-        assert_eq!(ids.len(), 3, "ids are unique: {parsed:?}");
-        assert!(ids.iter().all(|i| *i > 0));
-    }
-
-    #[test]
-    fn todo_add_is_bounded() {
-        let mut l = vec![];
-        assert!(add_todo(&mut l, "   ").is_err());
-        let long = "x".repeat(10_000);
-        add_todo(&mut l, &long).unwrap();
-        assert_eq!(l[0].text.chars().count(), MAX_TODO_CHARS);
-        for i in 0..MAX_TODOS {
-            let _ = add_todo(&mut l, &format!("t{i}"));
-        }
-        assert_eq!(l.len(), MAX_TODOS);
-        assert!(add_todo(&mut l, "one too many").is_err());
-    }
 
     #[test]
     fn weather_code_to_icon() {

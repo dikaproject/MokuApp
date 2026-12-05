@@ -8,6 +8,7 @@ export global LauncherCfg {
     in-out property <string> hotkey: "Alt+Space";
     in-out property <bool> store-apps: true;
     in-out property <bool> shelf-files: true;
+    in-out property <bool> files: true;
     // Why the typed hotkey is not used (empty = fine).
     in property <string> problem;
     callback changed();
@@ -20,7 +21,7 @@ export component LauncherSettings inherits VerticalLayout {
         ToggleSetting {
             first: true;
             title: "Peluncur";
-            subtitle: "Cari aplikasi, hitung, tambah to-do, dan mulai timer dari island";
+            subtitle: "Cari aplikasi dan file, hitung, konversi satuan dan mata uang, tambah to-do, mulai timer";
             checked: LauncherCfg.enabled;
             toggled(v) => { LauncherCfg.enabled = v; LauncherCfg.changed(); }
         }
@@ -39,6 +40,12 @@ export component LauncherSettings inherits VerticalLayout {
             subtitle: "Ikut cari aplikasi dari Store, bukan hanya pintasan Start";
             checked: LauncherCfg.store-apps;
             toggled(v) => { LauncherCfg.store-apps = v; LauncherCfg.changed(); }
+        }
+        ToggleSetting {
+            title: "File dan folder";
+            subtitle: "Cari file dan folder berdasarkan nama, lewat indeks Windows Search. Tidak keluar dari PC";
+            checked: LauncherCfg.files;
+            toggled(v) => { LauncherCfg.files = v; LauncherCfg.changed(); }
         }
         ToggleSetting {
             title: "File di Shelf";

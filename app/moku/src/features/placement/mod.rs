@@ -222,7 +222,8 @@ fn ui_open(app: &App) -> bool {
 
 /// What keeps the island up in a hide mode (see [`pure_hide_busy`]).
 fn hide_busy(app: &App, mode: HideMode) -> bool {
-    pure_hide_busy(mode, matches!(app.mode, Mode::Panel | Mode::Sheet), app.top_priority(), || app.pill_is_actionable())
+    // `busy_priority`, not the top one: a pill that is not busy (the task pill) never keeps an auto-hidden island up.
+    pure_hide_busy(mode, matches!(app.mode, Mode::Panel | Mode::Sheet), app.busy_priority(), || app.pill_is_actionable())
 }
 
 /// [`pure_edge_busy`] or [`pure_idle_busy`], by mode; `Off` hides nothing, so nothing is kept.
@@ -547,7 +548,7 @@ pub fn debug_json(app: &App) -> serde_json::Value {
         "hide_mode": match isl.hide_mode() { HideMode::Off => "off", HideMode::WhenIdle => "idle", HideMode::Always => "always" },
         "hide_when_idle": isl.hide_when_idle,
         "edge_shown": st.edge.shown() || isl.hide_mode() == HideMode::Off,
-        "idle": app.top_priority() == 0,
+        "idle": app.busy_priority() == 0,
         "followed": st.follow.settled(),
         "fake_foreground": st.fake_fg.is_some(),
         "monitors": app.monitors().iter().map(|m| serde_json::json!({ "name": m.name, "rect": [m.rect.l, m.rect.t, m.rect.r, m.rect.b], "dpi": m.dpi, "primary": m.primary })).collect::<Vec<_>>(),

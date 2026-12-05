@@ -78,6 +78,13 @@ and moves nothing before you press "Terima". Details are in [`app/README.md`](ap
   "Bukan lagu ini", and the timing offset you set. A song is identified by a hash of its normalised artist and title
   plus its length, not by name, and the file is never sent anywhere. At most 500 songs are kept; "Hapus semua
   data" deletes it.
+- **Mode tugas and the Dock:** your tasks with the client and estimate you gave them (`todo.json`), the time you spent
+  on them (`worklog.jsonl`, and while a task runs `worklog-run.json`), the Dock's pinned apps (`dock.json`) and a note
+  of whether Moku switched the Windows taskbar to auto-hide, so it can put it back (`dock-taskbar.json`). The time log,
+  the clients and the pins are never sent anywhere (task titles only go into a Tanya AI request if you turned that
+  source on, see above), the idle check asks Windows only when you last used the keyboard or mouse, never what you
+  typed, and "Hapus semua data" deletes these files. A report you export with "Ekspor CSV" is a file in your
+  `Downloads` folder, made only when you press the button.
 - **Tanya AI memory** (`ai-memory.bin`): the facts you asked it to remember, and the chat history if
   you turned it on (off by default, 7 or 30 days). It is encrypted with AES-256-GCM, with a random
   key per save wrapped for your Windows account (DPAPI). It is never sent anywhere except as the

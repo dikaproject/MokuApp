@@ -86,7 +86,7 @@ The panel's tabs, in order:
 | Tab | What it does |
 |---|---|
 | Musik | Current media session (any player that uses Windows media controls): art, title, timeline, play/pause/next/prev, synced lyrics from LRCLIB (the sung line lights up **word by word**, like karaoke, drawn by the compositor so it costs no CPU; the timing is estimated when the lyrics have no word data, and used as is when they do; Settings → Musik & lirik → "Sorot lirik per kata"; it is a plain bright line when animations are reduced or off), live bars in the pill. Volume pill on volume changes. Under the lyrics a caption says **which LRCLIB entry** they are ("Lirik: Artist – Title"; "(pilihanmu)" when it is your choice), and a quiet row of buttons corrects a wrong one: **"Bukan lagu ini"** moves to the next candidate (then "Lirik tidak tersedia" and "Coba lagi dari awal"), **−0,5 s / +0,5 s** shift the lyrics for this song (±5 s, on top of the file's own offset; the word highlight follows), and **Genius / Musixmatch** open a search page in your own browser (Moku fetches nothing from those sites). A lyric is only shown by itself when it is certainly the right song: the same artist, the same title (not a longer one that contains it) and, when the player reports a length, a length within 3 s (5 s when artist and title are exact); otherwise "Lirik tidak tersedia" (better none than wrong). What you chose is remembered per song, on this PC only (`lyrics-choices.json`). |
-| Hari ini | Date and week strip, today's agenda from your iCal (`.ics`) calendars (Google "secret address", Outlook "publish", any `.ics`; repeating events, time zones and Meet / Zoom / Teams "Gabung" buttons), a local to-do list you add to, edit and delete in the panel (with a due time that raises a reminder: see "To-do with a time"), Indonesian public holidays and cuti bersama (with a "Besok libur" pill the evening before), weather from Open-Meteo for the configured city, rain heads-up, small chips for an exchange rate and the air quality, and the latest BMKG earthquake and weather warnings (credit "Sumber: BMKG"). |
+| Hari ini | Date and week strip, today's agenda from your iCal (`.ics`) calendars (Google "secret address", Outlook "publish", any `.ics`; repeating events, time zones and Meet / Zoom / Teams "Gabung" buttons), a local to-do list you add to, edit and delete in the panel (with a due time that raises a reminder: see "To-do with a time"; it is also the task list of Mode tugas, with ▶ to start a task's clock: see "Mode tugas"), Indonesian public holidays and cuti bersama (with a "Besok libur" pill the evening before), weather from Open-Meteo for the configured city, rain heads-up, small chips for an exchange rate and the air quality, and the latest BMKG earthquake and weather warnings (credit "Sumber: BMKG"). |
 | Sehat | Drink-water and eye-break reminders, prayer times (Kemenag RI or Malaysia JAKIM angles), the Hijri date (also in the Hari ini header; Kemenag's published month starts from 1 Muharram 1447 to 1 Muharram 1449 H, embedded as data with their sources in `features/hijri.rs`, the tabular calendar outside that range, and a -2..+2 day correction on top for regional differences), and the Ramadan pack: imsak and buka puasa countdown ring in the island (prominent in the last 30 minutes), "Selamat berbuka" at Maghrib, opt-in puasa sunnah reminders (Senin-Kamis, Ayyamul Bidh, Arafah, Tasu'a and Asyura) and an optional adzan sound at prayer time (a generated chime or your own file; your media is paused first and only what Moku paused is resumed; no recording ships with Moku). Off by default. |
 | Kontrol | Six tiles, three and three: Wi-Fi, Bluetooth (names a connected headset and its battery, tinted when on or connected), Jangan ganggu, Mode gelap, Tetap menyala, Mode rapat; volume and brightness sliders, output device, and the per-app volume mixer (chip "Mixer per aplikasi": a slider and a mute button for every app that is playing sound). |
 | Shelf | Drop files on the island to park them (or press "Shelf" on a finished download); drag them back out. Click a file to **send it to your phone by QR code** or **convert it** (images, audio, video); "Terima dari HP" receives files and text from the phone (see "Kirim ke HP"). Recent Shelf files also show up in the launcher. |
@@ -131,7 +131,75 @@ ignoring 00:00–05:59 unless it is night now; with a day named (`besok jam 3`) 
 24-hour time exactly. The full rules are in the header of `moku/src/features/today/due.rs`, and its
 tests are the table of examples. Words that are not times (`jam tangan`, `3 jam`, `versi 1.20`) stay text.
 
-## Polite island
+### Mode tugas (the task card)
+
+The to-do list is also a **task list with a clock**. It is still one list (`todo.json`): the Hari ini tab, a small card,
+the launcher (`todo …`, `tugas …`) and `mokuctl todo add` all work on it. Press ▶ on a task and its time is counted; ▶ on
+another task stops the first (one task runs at a time), ⏸ pauses, **Selesai** finishes it. Everything is local: the
+time is in `worklog.jsonl` and no host is contacted. Settings → Fokus & pengingat → Mode tugas, or `[tasks]` in
+`config.toml`:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `enabled` | on | The card, its hotkey, the idle check and the time log. Off: the list is the plain to-do of 0.4 (Hari ini tab, launcher, `mokuctl`, reminders), and `@` and `~` are ordinary text |
+| `auto_show` | on | The card shows itself when a task starts and hides 10 s after the last one stops (unless pinned) |
+| `corner` | `top_right` | `top_left`, `top_right`, `bottom_left` or `bottom_right`. Drag the card and it snaps to the nearest corner (saved) |
+| `idle_minutes` | 5 | Minutes without keyboard or mouse before the running task pauses, 0 to 60; 0 = never |
+| `hotkey` | `Ctrl+Alt+J` | Shows or hides the card (the pill, the tray's "Tugas" and the launcher's "Buka kartu tugas" do the same) |
+
+**Adding.** The words are the same in the card's "+ Tambah task" field, the Hari ini tab, the launcher and `mokuctl todo
+add`: `Revisi landing page @Studio_Rana ~2j jam 4`. `@Studio_Rana` is the client (`_` is a space, only the first `@word`
+counts, `admin@contoh.com` stays text); `~2j`, `~2 jam`, `~90m`, `~1,5j` or `~1.5h` is the estimate (1 minute to 100
+hours, Indonesian and English units; `~50rb` stays text); the due-time words of "To-do with a time" work as before. On the
+card the chips **+ Klien**, **+ Perkiraan** and **+ Jam** do the same with a small picker. Enter adds, Shift+Enter (or
+"Tambah & mulai") adds and starts it; in the launcher Enter adds and Ctrl+Enter adds and starts. `todo` or `tugas` alone
+offers "Buka kartu tugas" (there is no `task` word: "task manager" stays an app search). The list takes 200 open tasks
+(the field says so and keeps your text), a title is cut at 300 characters and a client at 60. A done task stays for 30
+days, then leaves the list; its time stays in the log and the reports.
+
+**The card** is a small top-most window in a corner of the work area, with no taskbar button. Compact it is one row: ⏸ or
+▶, the task and its client, "sisa ±36 m" (or "lewat 12 m" in orange once over the estimate), the clock, and a thin bar
+when there is an estimate. It expands when the pointer rests on it for 150 ms or on a click (and falls back 600 ms
+after the pointer leaves, unless pinned, the text field has the keyboard or a question is open): the running task with
+**Fokus 25 m** and **Selesai**, the open tasks with ▶ and their time, the tasks done today, "+ Tambah task", the day's
+total and "Laporan ›"; more than eight rows scroll with the wheel. It never takes the keyboard or the foreground by
+itself: only a click into its text field does, and Enter, Esc or a click outside gives the foreground back. It is
+hidden while the island is (paused from the tray, a full-screen app, an app of `hide_apps` in front), but not by the
+island's own hide modes, since it is meant to stay put. While a task runs and the card is hidden, the island shows a
+small pill (dot, title, clock) and a click on it shows the card. The window exists only while the card is shown. The
+glass is the same tint as the island's (see "Known limitations").
+
+**Time.** A session is one stretch of work on one task, appended to `worklog.jsonl` when it closes:
+`{"task":<id>,"title":"…","client":"…"|null,"start":<unix>,"end":<unix>}`. The title and client are copied in, so a
+report still reads right after a task was renamed or deleted; a session never crosses local midnight (it is cut at
+23:59:59, so a day's total is exact). The running one is checkpointed in `worklog-run.json` at most once a minute: after
+a crash, a power cut or an update the leftover closes at the last moment Moku knew you were working, and the task is not
+restarted (a minute is lost at most, never invented). Sleep, locking Windows and shutdown close the session at that
+moment; on waking or unlocking the card offers "Lanjutkan …?" instead of resuming silently.
+
+- **Idle.** While (and only while) a task runs, Moku asks Windows every 30 s when you last used the keyboard or mouse
+  (`GetLastInputInfo`; nothing about what was typed). After `idle_minutes` the session closes at the moment the input
+  stopped; when you are back the card asks "Potong N m?": **Potong** (the default, also after 2 minutes unanswered)
+  leaves the away time out and carries on from now, **Tetap hitung** counts it. A full-screen video counts as idle like
+  anything else, and that question is for the "I was watching a tutorial" case. While the island is hidden (a
+  full-screen app, paused from the tray, an app of `hide_apps` in front) nobody can see the question, so it waits:
+  nothing is cut unseen, and its 2 minutes start when the island is back.
+- **Focus.** "Fokus 25 m" (`[timer] focus_minutes`, needs the timer feature on) starts the focus timer for the running
+  task. A work segment keeps the task running, pausing the focus pauses the task, the break closes the session (break
+  time is not work) and nothing starts by itself afterwards; the next "Mulai fokus" starts the linked task again. The
+  link ends when you start another task, pause, finish or delete the linked one, or reset the focus timer; stopping
+  the focus timer never stops the task.
+- **Laporan.** The card's report adds the time up per client, **Minggu** (Monday to Sunday) or **Bulan**, with ‹ › to
+  step back to earlier periods (the report of the week that just ended is the one you invoice from): one row per client,
+  largest first, "Tanpa klien" last; a click shows that client's tasks. A session counts for its task's *current* client
+  while the task exists (so a client added later moves the whole history), else for the client copied into the session.
+  **Ekspor CSV** writes the period shown to your Downloads folder as `Moku-laporan-2026-11.csv` or
+  `Moku-laporan-2026-12-01_2026-12-07.csv` (a `(2)` suffix if it exists) and selects it in Explorer: one row per
+  session, columns `tanggal;klien;task;mulai;selesai;menit`, the separator is the one Windows uses for lists (`;` on
+  Indonesian Windows, `,` on English), UTF-8 with a BOM, so Excel opens it in columns by double-click.
+
+With no task running nothing is polled and nothing ticks; the card's window and its drawing caches exist only while it
+is shown.
 
 Settings → Island (or `[island]` in `config.toml`) decides where the island lives and when it
 gets out of the way:
@@ -159,6 +227,46 @@ is a drag and never moves the island aside. While the island is not on screen (p
 app of `hide_apps`) the timer is not armed at all. "Follow the cursor" does not move the island while the panel
 or a sheet is open or a text field has the keyboard. Nothing is recorded, logged or sent, no hook is installed,
 and nothing is ever sent to another window. With all of them off (the default) nothing is polled.
+
+## Moku Dock
+
+A Mac-style glass dock at the bottom of the primary monitor. **Off by default** (opt-in): Settings → Sistem → Dock, the
+tray menu's "Dock", or `[dock]` in `config.toml`.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `enabled` | off | Shows the dock |
+| `icon_size` | 48 | Base icon size in DIP, 32 to 80 |
+| `magnification` | 60 | How much the icon under the pointer grows, 0 to 100 % (60 = 1.6 times as big); with animations "Kurangi" or "Mati" icons neither magnify nor bounce |
+| `hide_taskbar` | on | Hide the Windows taskbar with Windows' own auto-hide while the dock is on (below). Turning the dock on from the settings also turns this on; you can uncheck it |
+
+- **What it shows.** The Start button, your pinned apps, a thin separator, then the running apps that are not pinned. A
+  running app has a dot under its icon (brighter for the one in front, pulsing orange while its window flashes), and the
+  icon under the pointer shows the app's name. The first time the dock is turned on, the pins are copied (read-only)
+  from your taskbar pins, or File Explorer is pinned when there are none. They live in `dock.json` (name and target,
+  in order); drag a pinned icon to reorder. Which windows count is the taskbar's rule (visible, not cloaked, no owner
+  unless it is an app window, not a tool window, a title), and an app is its AUMID, else its process.
+- **Clicks.** An app that is not running starts and its icon bounces until its window shows (5 s at most). A running app
+  comes forward; when its window is already in front it is minimised, and an app with several windows takes them in turn.
+  Shift-click or middle-click opens a new window. Right-click opens the native menu: the app's windows by title,
+  "Jendela baru", "Sematkan di Dock" / "Lepas dari Dock", "Tutup" (asks every window of the app to close, `WM_CLOSE`).
+  The Start button opens the Start menu on a left-click and the Win+X menu on a right-click. A click on the dock never
+  activates the dock itself.
+- **Room and the taskbar.** The dock registers its strip at the bottom edge as an appbar (`ABM_NEW` / `ABM_SETPOS`), so
+  maximised windows stop above it. With `hide_taskbar` the taskbar is switched to auto-hide with Windows' own switch
+  (`ABM_SETSTATE`, the same as Windows Settings → Personalization → Taskbar); it still slides up when the pointer
+  touches the bottom edge, and the dock keeps 2 px clear of that edge. Moku writes what it did to `dock-taskbar.json`
+  **before** it hides the taskbar, never touches a taskbar that already auto-hides, and puts the setting back when the
+  dock goes off, when `hide_taskbar` goes off, when Moku quits, on "Hapus semua data" (it then stays visible until the
+  next start) and in the uninstaller. A crash or a kill leaves the taskbar hidden for that Explorer session only: the
+  next start of Moku puts it back (or hides it again while the dock is on), and so does a reboot or an Explorer
+  restart (the dock, still on, hides it again at the next start). Paused from the tray, the dock goes and gives the room
+  and the taskbar back. No registry, no Explorer patching, no killing or restarting Explorer. If Windows does not take
+  the switch, Moku opens `ms-settings:taskbar` with a one-line hint.
+- **Cost.** Window changes come from shell hooks (`RegisterShellHookWindow`, `EVENT_OBJECT_CLOAKED` / `UNCLOAKED`), not
+  polling; a burst becomes one update 100 ms later. Icons are 128 px, made by the icon helper (`moku.exe --icons`, see
+  "Launcher") for the items on show only; an app Windows has no icon for gets a plain tile. Hidden like the island for a
+  full-screen app (not for the desktop, Win+D). Off: nothing is tracked, hooked or drawn. No host is contacted.
 
 
 ## Kirim ke HP (phone transfer) and the Shelf converter
@@ -234,16 +342,35 @@ again closes it, ↑/↓ select, Enter runs, `Alt+1`–`Alt+7` run a row directl
 | You type | You get |
 |---|---|
 | a few letters (`vsc` finds "Visual Studio Code") | apps from the Start Menu and packaged (Store) apps; fuzzy and acronym matching, ranked by what you pick |
+| a name (`laporan keuangan`) | files and folders by name, below the apps, from the Windows Search index; Enter opens, `Ctrl+Enter` shows it in its folder |
 | `12*3`, `200 x 10%`, `(4+5)^2` | the result; Enter copies it |
-| `todo beli kopi` | adds a to-do |
+| `10 km ke mil`, `5 kg in lb`, `30 c ke f`, `1,5 jam ke menit`, `2 gb to mb` | the converted value (length, mass, temperature, volume, time, data size; `ke`, `to`, `in`, decimal comma or point); Enter copies the number |
+| `100 usd ke idr` | the amount in the exchange-rate pair that Hari ini's "Nilai tukar" holds (USD to IDR by default, both directions); with that switched off or another pair, the row says so |
+| `todo beli kopi`, `tugas revisi @klien ~2j` | adds a task (see "Mode tugas"); `Ctrl+Enter` adds and starts it; `todo` alone offers "Buka kartu tugas" |
 | `timer 10m`, `timer 1h30m` | starts a timer |
 | `> pengaturan` | a Moku settings page |
 | nothing | what you picked recently (apps first); recent Shelf files only after them |
 
+**Files and folders** come from the Windows Search index that is already on your PC: Moku builds no
+index and crawls nothing, so what Windows does not index (Windows Settings → Privacy & security →
+Searching Windows) is not found, and with the Windows Search service off there is nothing to find. A
+name matches when a word of it starts with each word you typed (`keu` finds `Laporan Keuangan.xlsx`,
+also when the words are joined by `_` or `-`); build and dependency folders (`node_modules`, `.git`, `target` …) are left out or
+sink to the bottom. The query goes to the local index over a pipe and nothing is logged or sent: the
+words are not written to `moku.log`, and the files you open this way are not added to the launcher's
+usage history. It runs in its own helper process (`moku.exe --file-search`, no window, below normal
+priority), started when you search and let go 45 seconds after the launcher closes. Turn it off in
+Settings → Alat → Peluncur → "File dan folder" (`[launcher] files = false`): no helper is started then.
+
+**Conversions** are offline. Data sizes count in 1024s (`1 GB = 1024 MB`, as Windows shows them), a
+month is 30.44 days and a year 365.25, and gallons, cups and spoons are the US ones. Currencies use
+only the rate Moku already fetches for the Hari ini chip (Frankfurter, the ECB's reference rates, every
+6 hours while it is on): the launcher never asks the network for one.
+
 Recent Shelf files can be opened from the launcher, except **programs and scripts** (`.exe`, `.ps1`,
 `.lnk`, `.msi`, `.iso` …): those are only shown in Explorer, never started from the island (the same list
-the downloads pill uses, `moku/src/safety.rs`). Nothing is typed into other windows: the launcher only
-receives the keys sent to its own window while it is open, and gives the foreground back when it
+the downloads pill uses, `moku/src/safety.rs`; it applies to files found by name too). Nothing is
+typed into other windows: the launcher only receives the keys sent to its own window while it is open, and gives the foreground back when it
 closes. If the hotkey is taken by another program the island says so once ("Pintasan Alt+Space dipakai
 aplikasi lain") and keeps your setting; it also gives the hotkey back while the island is paused or a
 full-screen app is in front. An app of `hide_apps` in front does **not** take the hotkeys away: the
@@ -333,7 +460,7 @@ mokuctl notify --title "Build selesai" --body "205 tests passed" --icon check
 mokuctl progress --title "Mengunduh" --value 42% --id dl      # --value 1 finishes it
 mokuctl ask --title "Run tests?" --command "cargo test" --timeout 60
                        # prints approve | deny | <option> | timeout; exit 0 / 1 / 2
-mokuctl todo add "Kirim laporan"
+mokuctl todo add "Kirim laporan"      # the words of a task work here too: "Revisi @klien ~2j jam 4"
 mokuctl session --id s1 --project toko-online --state working   # agent status pill
 mokuctl claude-hook    # Claude Code hook: reads the hook JSON on stdin, prints nothing
 mokuctl pipe-name      # the pipe this mokuctl talks to
@@ -414,6 +541,7 @@ permission prompt. Whether Windows delivers notifications to an unpackaged exe i
 | Launcher | `Alt+Space` | `[launcher] hotkey` |
 | Screen text (OCR) | `Ctrl+Alt+T` | `[ocr] hotkey` |
 | Tanya AI | `Ctrl+Alt+A` | `[ai] hotkey` |
+| Task card (Mode tugas) | `Ctrl+Alt+J` | `[tasks] hotkey` |
 
 Every one is a global `RegisterHotKey` shortcut, and every failure looks the same: when another program already
 owns the combination, the island shows "Pintasan Ctrl+Alt+T dipakai aplikasi lain" once and the shortcut
@@ -435,7 +563,12 @@ sheet and shows the island for as long as it is open.
 - Data folder `%APPDATA%\Moku\` (every file below is in `moku_core::paths::DATA_FILES`, which "Hapus
   semua data" and the uninstaller use as the list of what is Moku's):
   - `config.toml`: all settings.
-  - `todo.json` (the to-dos; `todo.corrupt.json` is a damaged one kept aside), `water.json` (drink counter).
+  - `todo.json` (the task list, the old to-dos; `todo.corrupt.json` is a damaged one kept aside), `water.json` (drink counter).
+  - `worklog.jsonl` (Mode tugas: one finished stretch of work per line, with the task's id, title and client, so the
+    reports survive deleting a task; about 0.7 MB a year at 20 a day) and `worklog-run.json` (the stretch that is running,
+    rewritten at most once a minute, gone when it is closed).
+  - `dock.json` (the Dock's pinned apps, in order) and `dock-taskbar.json` (whether Moku switched the Windows taskbar
+    to auto-hide and what it was before, so it can always be put back; the uninstaller reads it).
   - `launcher.json` (what you picked in the launcher), `launcher-index.bin` (the helper's app list with icons).
   - `capture.json` and `capture-thumb.png` (the last screenshot), `update.json` (when the updater last looked),
     `meeting-mute.flag` (the microphone repair note).
@@ -453,8 +586,8 @@ sheet and shows the island for as long as it is open.
   - `.moku-data`, an empty marker that says "this is a Moku data folder". Nothing is written next to the exe.
 - `MOKU_DATA_DIR` points both apps at another folder (tests, portable use). It also gives that
   island its own pipe (see "mokuctl"), so a scratch island never talks to your real one.
-- Settings → "Hapus semua data" first tells a running island to drop the history, shelf, to-do
-  and notification data it holds in memory (IPC `ClearData`), then deletes Moku's own files in the
+- Settings → "Hapus semua data" first tells a running island to drop the history, shelf, to-do,
+  task time, Dock pins and notification data it holds in memory (the Dock puts the Windows taskbar back first) (IPC `ClearData`), then deletes Moku's own files in the
   data folder (the list above, **not** whatever else happens to be in that folder) except `config.toml` (and the microphone-restore marker `meeting-mute.flag`).
   With IPC turned off the island cannot be told: restart it after wiping.
 - The privacy policy ([`PRIVACY.md`](../PRIVACY.md)) is the plain-language version of the "Network" notes
@@ -528,6 +661,10 @@ sheet and shows the island for as long as it is open.
   Plain HTTP, one device, one-time 128-bit token, your approval first. With Settings → Alat →
   "Kirim ke HP" off, or no transfer open, nothing listens. Windows asks about its Firewall the first
   time; choose Private networks.
+- Mode tugas and the Dock: everything happens on this PC and no host is contacted. The task time, the reports and the
+  CSV are local files (the CSV is written to Downloads only when you press "Ekspor CSV"); the idle check asks Windows
+  when you last used the keyboard or mouse, only while a task runs, and records nothing of what you did; the Dock reads
+  the list of windows through shell hooks and sends nothing anywhere.
 - Downloads: the Downloads folder is watched for file names only (`.crdownload`, `.part`,
   `.partial` and their renames). No file is ever opened or read, no name is logged, and
   nothing leaves the machine.
@@ -546,7 +683,8 @@ sheet and shows the island for as long as it is open.
 ## Known limitations
 
 - No real backdrop blur on the development machine (the host backdrop brush renders
-  black there); the glass is a tint by default. `moku.exe --blur` keeps the blur path.
+  black there); the glass is a tint by default. `moku.exe --blur` keeps the blur path. The task card and the
+  Dock are a tint without blur as well (not the "glass" the words suggest).
 - Idle memory is above the 35 MB working-set target. Release build, island visible, 30 s idle
   (`prototype\measure.ps1`): about **40 MB working set / 14 MB private** with music turned off
   (the same as v0.1's final build) and about **51 MB / 19 MB** while a media session (GSMTC) is
@@ -586,6 +724,10 @@ What is really missing (everything else in this file exists):
 - **Screen recording**: needs Windows.Graphics.Capture plus an encoder. Screenshots exist.
 - **Real backdrop blur**: the glass is a tint (see "Known limitations").
 - **A light island theme.**
+- **Dock extras**: a Downloads stack, a dock on a second monitor or on another edge, notification badges, window
+  previews and files dropped onto icons. The dock is an extra bar: it does not replace Explorer's taskbar, it only
+  auto-hides it.
+- **Mode tugas beyond one person's time**: hourly rates, invoices, sync, several tasks running at once, subtasks.
 - **Code signing** of the installer and the exes (see "SmartScreen" above): the release workflow can
   sign them through SignPath (see "Code signing with SignPath" under "Releasing"), but nothing is
   signed until SignPath Foundation has approved the project and the repository is set up for it. The

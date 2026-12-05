@@ -51,6 +51,18 @@ pub fn radius(h: f32) -> f32 {
     (h / 2.0).min(PANEL_RADIUS)
 }
 
+/// The glass tint of the island: colour (`0xRRGGBB`) and opacity as a pill and as a panel, per
+/// material. The task card's fallback look uses the same numbers (`features/tasks/window.rs`).
+pub fn glass_tint(material: Material, blur: bool) -> (u32, f32, f32) {
+    match (material, blur) {
+        (Material::Black, _) => (0x000000, 0.90, 0.95),
+        // Spec: 47 % / 52 % over a real blur. Without blur the tint carries legibility on
+        // its own: 72 % pill, 88 % panel.
+        (Material::Dark, true) => (0x0B0B14, 0.47, 0.52),
+        (Material::Dark, false) => (0x0B0B14, 0.72, 0.88),
+    }
+}
+
 /// One rasterised piece of content (one sprite).
 #[derive(Clone, PartialEq, Debug)]
 pub struct Block {
@@ -254,6 +266,12 @@ impl Island {
         self.scale
     }
 
+    /// The island's compositor, for a window of its own that hosts visuals on it (the task card makes a
+    /// `DesktopWindowTarget` from it and draws with [`Gfx::share`]). It lives as long as the island.
+    pub fn compositor(&self) -> Compositor {
+        self.c.clone()
+    }
+
     pub fn opts(&self) -> SceneOpts {
         self.opts
     }
@@ -360,13 +378,7 @@ impl Island {
     fn tint(&self) -> Result<SpriteVisual> {
         let tint = self.c.CreateSpriteVisual()?;
         tint.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
-        let (hex, a0, a1) = match (self.opts.material, self.opts.blur) {
-            (Material::Black, _) => (0x000000, 0.90, 0.95),
-            // Spec: 47 % / 52 % over a real blur. Without blur the tint carries legibility on
-            // its own: 72 % pill, 88 % panel.
-            (Material::Dark, true) => (0x0B0B14, 0.47, 0.52),
-            (Material::Dark, false) => (0x0B0B14, 0.72, 0.88),
-        };
+        let (hex, a0, a1) = glass_tint(self.opts.material, self.opts.blur);
         tint.SetBrush(&self.c.CreateColorBrushWithColor(color(hex, 1.0))?)?;
         self.bind(&tint, "Opacity", &format!("Lerp({a0}, {a1}, p.T)"))?;
         Ok(tint)

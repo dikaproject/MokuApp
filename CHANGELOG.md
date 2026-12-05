@@ -4,7 +4,72 @@ All notable changes to Moku. The format follows [Keep a Changelog](https://keepa
 and versions follow [Semantic Versioning](https://semver.org/). The release workflow publishes
 the section of the tagged version as the GitHub release notes.
 
-## [Unreleased]
+## [1.0.0] - 2026-12-05
+
+Moku 1.0: Mode tugas (a task card that tracks your time per task and client) and the Dock, together with the
+launcher's file search and offline unit conversion, and a lighter Moku when idle.
+
+### Added
+
+- **Mode tugas.** The to-do list now tracks time. A small glass card pinned to a corner of the screen shows the task you
+  are working on: ▶ starts a task's clock (starting another one stops the first), ✓ finishes it, and every task shows how
+  long it took. Type a task as `Revisi landing page @Studio_Rana ~2j jam 4` and the words become the client, an estimate
+  ("sisa ±36 m", "lewat 12 m" once over it) and a due time. The card opens on hover or a click, can be dragged to any
+  corner, and is shown or hidden with Ctrl+Alt+J, the tray's "Tugas", or the pill the island shows while a task runs and
+  the card is hidden. After 5 minutes without keyboard or mouse (0 to 60, or off) the running task pauses at the moment
+  you stopped, and when you are back the card asks "Potong N m?" or "Tetap hitung" (while the island is hidden, in a
+  full-screen app or paused, the question waits and nothing is cut unseen); sleep, a locked screen and shutdown
+  close the time too, so none is lost or counted twice. "Fokus 25 m" starts the focus timer for the running task (break
+  time is never counted). "Laporan" adds the time up per client for a week or a month, stepping back to earlier ones, and
+  "Ekspor CSV" writes it to your Downloads folder, ready to open in Excel. The data lives only on this PC, in
+  `worklog.jsonl` (the finished stretches of time) and `worklog-run.json` (the one running, saved at most once a minute,
+  so a crash loses a minute at most); there is no network. The card's window exists only while it is shown. Set it up in
+  Pengaturan → Fokus & pengingat → Mode tugas.
+- **Dock.** A glass dock at the bottom of the screen, Mac style. Opt-in, off by default (Pengaturan → Sistem → Dock, or
+  "Dock" in the tray menu). It shows your pinned apps (taken once, read-only, from your taskbar pins; File Explorer when
+  there are none), a thin separator, then the other running apps, with a dot under every running app. Icons grow under
+  the pointer and bounce while an app starts (size 32 to 80, magnification 0 to 100 %; both off under "Kurangi"
+  animations). A click starts an app or brings its window forward (the front one is minimised, several windows take
+  turns), Shift-click or middle-click opens a new window, the right-click menu lists the app's windows, "Jendela baru",
+  "Sematkan di Dock" / "Lepas dari Dock" and "Tutup", pinned icons can be dragged to reorder, and the Start button at the
+  left opens the Start menu (right-click: the Win+X menu). Maximised windows stop above the dock. The optional
+  "Sembunyikan taskbar Windows" (on by default with the dock, can be unchecked) uses the official Windows taskbar
+  auto-hide, which still slides up when the pointer touches the bottom edge, and Moku always puts it back: when the dock
+  or the option is turned off, when Moku quits, on "Hapus semua data" (it then stays visible until the next start) and in
+  the uninstaller. After a crash the next start puts it back, or, with the dock still on, hides it again; a reboot or an
+  Explorer restart brings it back by itself, and with the dock still on Moku hides it again at the next start. Paused from
+  the tray, the dock goes and gives the room and the taskbar back. Changes to windows come from shell hooks, not polling,
+  and the dock hides for a full-screen app like the island (not for the desktop). An app Windows has no icon for gets a
+  plain tile. Its pins live in `dock.json` and its taskbar note in `dock-taskbar.json`.
+- **Launcher: files and folders.** Typing in the launcher (Alt+Space) also finds files and folders by name through
+  the Windows Search index already on your PC (Moku indexes nothing itself and nothing leaves the PC). Results appear
+  below the apps; Enter opens, Ctrl+Enter shows the item in its folder. Programs and scripts found this way are only
+  shown in Explorer, never started. The search runs in a helper process (`moku.exe --file-search`) that ends 45 s
+  after the launcher closes, so the island's memory is unchanged. Turn it off with "File dan folder" on the launcher
+  settings.
+- **Launcher: unit and currency conversion,** offline: `10 km ke mil`, `5 kg in lb`, `30 c ke f`, `1,5 jam ke
+  menit`, `2 gb to mb` (length, mass, temperature, volume, time, data size; Indonesian and English names, decimal
+  comma or point). `100 usd ke idr` uses the rate the Hari ini "Nilai tukar" chip already fetches, in both directions,
+  and never makes a request of its own; with the chip off or for another pair the row says so. Enter copies the number.
+
+### Changed
+
+- **The to-do list is now the task list.** There is still one list: the Hari ini tab, the launcher's `todo` / `tugas`
+  and `mokuctl todo add` all work on it, and an old `todo.json` loads as it is. The words `@client` and `~estimate` are
+  read in all three places, the Hari ini rows get ▶ / ⏸ and the time spent, and `todo` / `tugas` alone in the launcher
+  offers "Buka kartu tugas". Three things differ from 0.4: the list belongs to Mode tugas, so it keeps working when Hari
+  ini is switched off (with Mode tugas off it behaves exactly like the 0.4 to-do); the limit of 200 counts open tasks only;
+  and tasks done more than 30 days ago leave the list (their time stays in the reports).
+- **Updating no longer waits ten seconds for the settings window.** The installer used to close every visible window
+  of the settings app, including an invisible helper window of its GUI toolkit, so the settings process lost its
+  event loop and kept running without a window until it was terminated. It now asks only the real window to close,
+  ends a settings window still open after 3 s instead of 10, and the settings app also ends itself shortly after its
+  window was closed.
+- **Hot corners no longer read the pointer 25 times a second all the time.** The pointer is read every 40 ms while it
+  moves or a corner counts down, every 160 ms once it has rested, and not at all while every corner is set to Off.
+- **The volume mixer starts the icon helper less often.** An app the shell has no icon for is not asked about again,
+  a failed helper is retried after a growing pause instead of being given up on, and apps that appear a few seconds
+  apart share one helper run. Each run is logged.
 
 ## [0.4.1] - 2026-12-01
 

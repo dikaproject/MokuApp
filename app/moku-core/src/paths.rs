@@ -84,6 +84,8 @@ pub const DATA_FILES: &[&str] = &[
     "config.toml",
     "todo.json",
     "todo.corrupt.json",
+    "worklog.jsonl",
+    "worklog-run.json",
     "water.json",
     "launcher.json",
     "launcher-index.bin",
@@ -100,6 +102,9 @@ pub const DATA_FILES: &[&str] = &[
     "ai-memory.lock",
     "phone-debug.txt",
     "lyrics-choices.json",
+    // Moku Dock: the pins, and what Moku changed about the Windows taskbar (so it can be put back).
+    "dock.json",
+    "dock-taskbar.json",
     DATA_MARKER,
 ];
 
@@ -193,7 +198,7 @@ mod tests {
 
     #[test]
     fn known_entries_are_told_from_foreign_ones() {
-        for f in ["config.toml", "TODO.JSON", "water.json", "launcher.json", "launcher-index.bin", "launcher-index.bin.tmp", "config.toml.tmp", "update.json.tmp", "meeting-mute.flag", ".moku-data"] {
+        for f in ["config.toml", "TODO.JSON", "water.json", "launcher.json", "launcher-index.bin", "launcher-index.bin.tmp", "config.toml.tmp", "update.json.tmp", "meeting-mute.flag", "dock.json", "dock.json.tmp", "dock-taskbar.json", ".moku-data"] {
             assert!(is_moku_entry(f, false), "{f}");
         }
         for d in ["logs", "Clipboard", "shelf"] {

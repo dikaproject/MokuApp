@@ -4,20 +4,31 @@
 //! so dropping the index returns the whole block to the system at once.
 //!
 //! ```text
-//! index file  : "MKIX" u16 version, u16 icon_px, u32 count, count * record, "END."
+//! index file  : "MKIX" u16 version (1), u16 icon_px, u32 count, count * record, "END."
 //! record      : u8 kind (0 shortcut, 1 packaged app), str name, str detail, str target, icon
-//! icons file  : "MKIC" u16 version, u16 icon_px, u32 count, count * (str path, icon), "END."
+//! icons file  : "MKIC" u16 version (2), u16 icon_px, u32 count, count * (str path, icon), "END."
 //! str         : u16 length, UTF-8 bytes (at most 2048)
 //! icon        : u16 w, u16 h (0, 0 = no icon), w * h * 4 bytes premultiplied BGRA
 //! ```
 //! All integers are little endian. A damaged or truncated file decodes to `None` (the island
 //! then behaves as if there were no cache).
+//!
+//! `icon_px` of an icons file is the size the helper made its icons at (16 to 128; the launcher's
+//! are 48, the dock's 128) and no icon of the file is bigger. Version 2 of the icons file is the
+//! sized pack: version 1 had no size you could rely on, so it is rejected rather than read as one.
+//! The index file (the launcher's cache, kept on disk between runs) did not change and keeps
+//! version 1.
 
 use std::io::Write;
 use std::path::Path;
 
+/// The launcher's icon size.
 pub const ICON_PX: u32 = 48;
-const VERSION: u16 = 1;
+/// The sizes an icons file can have.
+pub const MIN_ICON_PX: u32 = 16;
+pub const MAX_ICON_PX: u32 = 128;
+const INDEX_VERSION: u16 = 1;
+const ICONS_VERSION: u16 = 2;
 const MAGIC_INDEX: &[u8; 4] = b"MKIX";
 const MAGIC_ICONS: &[u8; 4] = b"MKIC";
 const END: &[u8; 4] = b"END.";
@@ -77,6 +88,8 @@ pub struct Index {
 
 /// A decoded icons file: `(path, icon)` pairs.
 pub struct IconSet {
+    /// The pixel size the helper made the icons at (none is bigger).
+    pub px: u16,
     pub items: Vec<(String, Option<IconRef>)>,
     pub blob: Blob,
 }
@@ -101,17 +114,17 @@ fn put_icon(out: &mut Vec<u8>, icon: Option<&Icon>) {
     }
 }
 
-fn header(magic: &[u8; 4], count: usize) -> Vec<u8> {
+fn header(magic: &[u8; 4], version: u16, px: u32, count: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(1024);
     out.extend_from_slice(magic);
-    out.extend_from_slice(&VERSION.to_le_bytes());
-    out.extend_from_slice(&(ICON_PX as u16).to_le_bytes());
+    out.extend_from_slice(&version.to_le_bytes());
+    out.extend_from_slice(&(px as u16).to_le_bytes());
     out.extend_from_slice(&(count as u32).to_le_bytes());
     out
 }
 
 pub fn encode_index(recs: &[Rec<Icon>]) -> Vec<u8> {
-    let mut out = header(MAGIC_INDEX, recs.len());
+    let mut out = header(MAGIC_INDEX, INDEX_VERSION, ICON_PX, recs.len());
     for r in recs {
         out.push(match r.kind {
             Kind::Link => 0,
@@ -126,8 +139,10 @@ pub fn encode_index(recs: &[Rec<Icon>]) -> Vec<u8> {
     out
 }
 
-pub fn encode_icons(items: &[(String, Option<Icon>)]) -> Vec<u8> {
-    let mut out = header(MAGIC_ICONS, items.len());
+/// An icons file whose icons are (at most) `px` pixels square (`px` is held to
+/// `MIN_ICON_PX..=MAX_ICON_PX`).
+pub fn encode_icons(items: &[(String, Option<Icon>)], px: u32) -> Vec<u8> {
+    let mut out = header(MAGIC_ICONS, ICONS_VERSION, px.clamp(MIN_ICON_PX, MAX_ICON_PX), items.len());
     for (path, icon) in items {
         put_str(&mut out, path);
         put_icon(&mut out, icon.as_ref());
@@ -164,26 +179,27 @@ impl<'a> Reader<'a> {
         }
         String::from_utf8(self.take(n)?.to_vec()).ok()
     }
-    fn icon(&mut self) -> Option<Option<IconRef>> {
+    /// An icon no side of which is longer than `max_side`.
+    fn icon(&mut self, max_side: u16) -> Option<Option<IconRef>> {
         let (w, h) = (self.u16()?, self.u16()?);
         if w == 0 && h == 0 {
             return Some(None);
         }
-        if w == 0 || h == 0 || w > MAX_ICON_SIDE || h > MAX_ICON_SIDE {
+        if w == 0 || h == 0 || w > max_side || h > max_side {
             return None;
         }
         let off = self.pos;
         self.take(w as usize * h as usize * 4)?;
         Some(Some(IconRef { off, w, h }))
     }
-    /// Magic, version and record count of a file.
-    fn header(&mut self, magic: &[u8; 4]) -> Option<u32> {
-        if self.take(4)? != magic || self.u16()? != VERSION {
+    /// Magic, version, icon size and record count of a file; `None` for another magic or version.
+    fn header(&mut self, magic: &[u8; 4], version: u16) -> Option<(u16, u32)> {
+        if self.take(4)? != magic || self.u16()? != version {
             return None;
         }
-        let _icon_px = self.u16()?;
+        let px = self.u16()?;
         let n = self.u32()?;
-        (n <= MAX_RECORDS).then_some(n)
+        (n <= MAX_RECORDS).then_some((px, n))
     }
     fn end(&mut self) -> Option<()> {
         (self.take(4)? == END && self.pos == self.b.len()).then_some(())
@@ -193,7 +209,7 @@ impl<'a> Reader<'a> {
 impl Index {
     pub fn decode(blob: Vec<u8>) -> Option<Index> {
         let mut r = Reader { b: &blob, pos: 0 };
-        let n = r.header(MAGIC_INDEX)?;
+        let (_px, n) = r.header(MAGIC_INDEX, INDEX_VERSION)?;
         let mut recs = Vec::with_capacity(n as usize);
         for _ in 0..n {
             let kind = match r.u8()? {
@@ -202,7 +218,7 @@ impl Index {
                 _ => return None,
             };
             let (name, detail, target) = (r.str()?, r.str()?, r.str()?);
-            recs.push(Rec { kind, name, detail, target, icon: r.icon()? });
+            recs.push(Rec { kind, name, detail, target, icon: r.icon(MAX_ICON_SIDE)? });
         }
         r.end()?;
         Some(Index { recs, blob: Blob(blob) })
@@ -216,13 +232,16 @@ impl Index {
 impl IconSet {
     pub fn decode(blob: Vec<u8>) -> Option<IconSet> {
         let mut r = Reader { b: &blob, pos: 0 };
-        let n = r.header(MAGIC_ICONS)?;
+        let (px, n) = r.header(MAGIC_ICONS, ICONS_VERSION)?;
+        if !(MIN_ICON_PX..=MAX_ICON_PX).contains(&(px as u32)) {
+            return None;
+        }
         let mut items = Vec::with_capacity(n as usize);
         for _ in 0..n {
-            items.push((r.str()?, r.icon()?));
+            items.push((r.str()?, r.icon(px)?));
         }
         r.end()?;
-        Some(IconSet { items, blob: Blob(blob) })
+        Some(IconSet { px, items, blob: Blob(blob) })
     }
 
     pub fn bgra(&self, i: &IconRef) -> &[u8] {
@@ -322,11 +341,73 @@ mod tests {
     #[test]
     fn an_icons_file_round_trips() {
         let items = vec![(r"C:\a\app.exe".to_string(), Some(icon(48, 48, 9))), (r"C:\b\none.exe".to_string(), None)];
-        let set = IconSet::decode(encode_icons(&items)).expect("decodes");
+        let set = IconSet::decode(encode_icons(&items, ICON_PX)).expect("decodes");
         assert_eq!(set.items.len(), 2);
+        assert_eq!(set.px as u32, ICON_PX);
         assert_eq!(set.items[0].0, r"C:\a\app.exe");
         assert!(set.bgra(&set.items[0].1.unwrap()).iter().all(|&b| b == 9));
         assert!(set.items[1].1.is_none());
+    }
+
+    #[test]
+    fn pack_roundtrips_128px_icons() {
+        // The dock's icons: 128 px squares, and a portrait one (UWP glyphs are not square).
+        let items = vec![
+            (r"C:\a\app.exe".to_string(), Some(icon(128, 128, 9))),
+            (r"C:\b\none.exe".to_string(), None),
+            (r"shell:AppsFolder\Pkg_8wekyb3d8bbwe!App".to_string(), Some(icon(96, 128, 33))),
+        ];
+        let bytes = encode_icons(&items, 128);
+        let set = IconSet::decode(bytes.clone()).expect("decodes");
+        assert_eq!(set.px, 128, "the pack carries its pixel size");
+        assert_eq!(set.items.len(), 3);
+        let a = set.items[0].1.unwrap();
+        assert_eq!((a.w, a.h), (128, 128));
+        assert_eq!(set.bgra(&a).len(), 128 * 128 * 4);
+        assert!(set.bgra(&a).iter().all(|&b| b == 9));
+        assert!(set.items[1].1.is_none());
+        let p = set.items[2].1.unwrap();
+        assert_eq!((p.w, p.h), (96, 128));
+        assert!(set.bgra(&p).iter().all(|&b| b == 33));
+        assert_eq!(set.items[2].0, r"shell:AppsFolder\Pkg_8wekyb3d8bbwe!App");
+        // The same icons in a pack that says 48 are not the 48 px pack they claim to be: damaged.
+        assert!(IconSet::decode(encode_icons(&items, 48)).is_none(), "an icon bigger than the pack's own size");
+        // A pack of 48 px icons is still fine as one.
+        let small = IconSet::decode(encode_icons(&[("x".to_string(), Some(icon(48, 48, 1)))], 48)).expect("decodes");
+        assert_eq!((small.px, small.items[0].1.unwrap().w), (48, 48));
+        // The size field is held to what the helper can make.
+        for bad in [0u16, 7, 129, 4096] {
+            let mut b = bytes.clone();
+            b[6..8].copy_from_slice(&bad.to_le_bytes());
+            assert!(IconSet::decode(b).is_none(), "px {bad}");
+        }
+        // Truncations of the 128 px pack fail cleanly too.
+        for n in [0, 5, 11, 12, 100, bytes.len() / 2, bytes.len() - 5, bytes.len() - 1] {
+            assert!(IconSet::decode(bytes[..n].to_vec()).is_none(), "truncated at {n}");
+        }
+    }
+
+    #[test]
+    fn old_pack_version_is_rejected_not_misread() {
+        let items = vec![(r"C:\a\app.exe".to_string(), Some(icon(48, 48, 9)))];
+        let now = encode_icons(&items, 48);
+        assert_eq!(&now[..4], b"MKIC");
+        assert_eq!(u16::from_le_bytes([now[4], now[5]]), ICONS_VERSION);
+        assert!(ICONS_VERSION >= 2, "the sized pack is a new version");
+        assert!(IconSet::decode(now.clone()).is_some());
+        // An icons file as the previous build wrote it (version 1) and one from a later build: no icons, no misreading.
+        for v in [1u16, ICONS_VERSION + 1, u16::MAX] {
+            let mut old = now.clone();
+            old[4..6].copy_from_slice(&v.to_le_bytes());
+            assert!(IconSet::decode(old).is_none(), "version {v}");
+        }
+        // The launcher's cache file is a pack too and keeps its version: its icons did not change.
+        let idx = encode_index(&recs());
+        assert_eq!(u16::from_le_bytes([idx[4], idx[5]]), INDEX_VERSION);
+        assert!(Index::decode(idx).is_some());
+        let mut old_index = encode_index(&recs());
+        old_index[4..6].copy_from_slice(&(INDEX_VERSION + 1).to_le_bytes());
+        assert!(Index::decode(old_index).is_none(), "an index of another version is still rejected");
     }
 
     #[test]

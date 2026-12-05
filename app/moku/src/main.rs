@@ -40,7 +40,7 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::System::WinRT::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{PCWSTR, Result, w};
+use windows::core::{HSTRING, PCWSTR, Result, w};
 
 struct Args {
     run_mode: RunMode,
@@ -77,16 +77,34 @@ fn parse_args() -> Args {
     Args { run_mode, state, tab }
 }
 
-/// Another instance running? Ask it to open its panel and return true.
+/// The single-instance mutex of the island. One name for everybody, except a test island
+/// (`MOKU_DEBUG=1` together with `MOKU_DATA_DIR`, e.g. a scratch island started next to the
+/// user's own): its name carries the hash of its data folder, the same one that names its pipe
+/// (`moku_core::ipc::pipe_name`), so it neither waits for nor wakes the real island. Without both
+/// variables the name is the shared one, as ever.
+fn single_instance_name(debug: Option<&str>, data_dir: Option<&str>) -> String {
+    const SHARED: &str = "Local\\MokuIsland.SingleInstance";
+    match data_dir.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(dir) if debug == Some("1") => format!("{SHARED}.{}", moku_core::ipc::short_hash(dir)),
+        _ => SHARED.to_string(),
+    }
+}
+
+/// Another instance running? Ask it to open its panel and return true. (A test island has a name of
+/// its own and shares it with nobody but another run of itself: it just stops, and never wakes the
+/// window of the island it runs beside.)
 fn already_running() -> bool {
+    let (debug, dir) = (std::env::var("MOKU_DEBUG").ok(), std::env::var("MOKU_DATA_DIR").ok());
+    let name = single_instance_name(debug.as_deref(), dir.as_deref());
+    let test_island = name != single_instance_name(None, None);
     unsafe {
-        let _m = CreateMutexW(None, false, w!("Local\\MokuIsland.SingleInstance"));
+        let _m = CreateMutexW(None, false, &HSTRING::from(name));
         if GetLastError() != ERROR_ALREADY_EXISTS {
             // Keep the mutex for the life of the process.
             std::mem::forget(_m);
             return false;
         }
-        if let Ok(h) = FindWindowW(shell::CLASS_VISUAL, PCWSTR::null()) {
+        if !test_island && let Ok(h) = FindWindowW(shell::CLASS_VISUAL, PCWSTR::null()) {
             let _ = PostMessageW(Some(h), app::WM_APP_OPEN, WPARAM(0), LPARAM(0));
         }
         true
@@ -193,5 +211,30 @@ fn main() {
         unsafe {
             MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Moku"), MB_ICONERROR);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::single_instance_name;
+
+    const SHARED: &str = "Local\\MokuIsland.SingleInstance";
+
+    #[test]
+    fn a_scratch_island_gets_its_own_mutex_only_with_both_variables() {
+        // The real island: no variables, or only one of them, keep the shared name unchanged.
+        assert_eq!(single_instance_name(None, None), SHARED);
+        assert_eq!(single_instance_name(Some("1"), None), SHARED);
+        assert_eq!(single_instance_name(None, Some(r"E:\scratch")), SHARED, "a data folder alone is not a test island");
+        assert_eq!(single_instance_name(Some("0"), Some(r"E:\scratch")), SHARED);
+        assert_eq!(single_instance_name(Some("true"), Some(r"E:\scratch")), SHARED, "only the value 1 counts, like the debug actions");
+        assert_eq!(single_instance_name(Some("1"), Some("  ")), SHARED, "an empty folder is no folder");
+        // A test island: the shared name plus the hash of its folder, so two folders never collide...
+        let a = single_instance_name(Some("1"), Some(r"E:\scratch\a"));
+        let b = single_instance_name(Some("1"), Some(r"E:\scratch\b"));
+        assert!(a.starts_with(&format!("{SHARED}.")) && a != SHARED && a != b, "{a} {b}");
+        // ...and the same folder always the same name, however it is spelled (the pipe name's rule).
+        assert_eq!(a, single_instance_name(Some("1"), Some("e:/scratch/a/")));
+        assert_eq!(a.len(), SHARED.len() + 1 + 12, "the name stays short: 12 hex digits of the hash");
     }
 }

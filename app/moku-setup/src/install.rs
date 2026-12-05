@@ -288,8 +288,23 @@ pub fn delete_data(dir: &Path) -> Result<(), String> {
 }
 
 /// Remove Moku: processes, shortcut, autostart value, uninstall entry, program folder, and the
-/// data folder when asked.
+/// data folder when asked. Moku Dock's taskbar auto-hide is put back first, if Moku left it on.
 pub fn uninstall(layout: &Layout, opts: &UninstallOptions, progress: Progress) -> Result<(), String> {
+    uninstall_with(layout, opts, progress, &moku_core::taskbar::System)
+}
+
+/// Put the taskbar back if Moku Dock hid it and never got to restore it (it was killed or crashed): the
+/// record `dock-taskbar.json` in the data folder says so. A record that says Moku changed nothing, or none
+/// at all, leaves the taskbar exactly as it is.
+fn restore_taskbar(data_dir: &Path, taskbar: &impl moku_core::taskbar::Taskbar) {
+    let outcome = moku_core::taskbar::restore(taskbar, &data_dir.join(moku_core::taskbar::FILE_NAME));
+    if outcome != moku_core::taskbar::Outcome::Unchanged {
+        crate::log(&format!("taskbar: {outcome:?}"));
+    }
+}
+
+/// [`uninstall`] with the taskbar passed in (tests use a fake one).
+fn uninstall_with(layout: &Layout, opts: &UninstallOptions, progress: Progress, taskbar: &impl moku_core::taskbar::Taskbar) -> Result<(), String> {
     // Never delete a folder that is not Moku's, whatever got us here (a stray --uninstall, an
     // install folder that was replaced by something else).
     if !is_ours_or_free(layout) {
@@ -297,6 +312,9 @@ pub fn uninstall(layout: &Layout, opts: &UninstallOptions, progress: Progress) -
     }
     progress(0.05, "Menutup Moku…");
     procs::stop_within(&layout.install_dir, opts.stop_timeout)?;
+    // Moku is closed (a normal exit has put the taskbar back; a kill has not). Before anything is deleted,
+    // least of all the data folder that holds the record.
+    restore_taskbar(&layout.data_dir, taskbar);
 
     progress(0.3, "Menghapus pintasan dan entri…");
     if layout.shortcut.exists() {
@@ -581,6 +599,64 @@ mod tests {
         // Uninstalling again is harmless; with delete_data the data folder goes too.
         uninstall(l, &UninstallOptions { delete_data: true, stop_timeout: Duration::from_secs(2) }, &quiet).unwrap();
         assert!(!l.data_dir.exists());
+    }
+
+    /// A taskbar that is a number, and remembers whether the record was still on disk when it was changed.
+    struct FakeTaskbar {
+        state: std::cell::Cell<u32>,
+        record: PathBuf,
+        record_there_at_apply: std::cell::Cell<Option<bool>>,
+        reads: std::cell::Cell<u32>,
+    }
+
+    impl moku_core::taskbar::Taskbar for FakeTaskbar {
+        fn current(&self) -> u32 {
+            self.reads.set(self.reads.get() + 1);
+            self.state.get()
+        }
+
+        fn apply(&self, state: u32) -> bool {
+            self.record_there_at_apply.set(Some(self.record.is_file()));
+            self.state.set(state);
+            true
+        }
+    }
+
+    fn fake_taskbar(state: u32, data_dir: &Path) -> FakeTaskbar {
+        FakeTaskbar { state: std::cell::Cell::new(state), record: data_dir.join(moku_core::taskbar::FILE_NAME), record_there_at_apply: std::cell::Cell::new(None), reads: std::cell::Cell::new(0) }
+    }
+
+    /// Moku was killed with the taskbar hidden (Moku Dock's auto-hide): the uninstaller puts it back from the
+    /// record, BEFORE it deletes the data folder that holds the record.
+    #[test]
+    fn uninstall_puts_a_hidden_taskbar_back_before_it_deletes_the_data() {
+        let sb = Sandbox::new("taskbar");
+        let l = &sb.layout;
+        moku_core::paths::ensure_marked_dir(&l.data_dir).unwrap();
+        std::fs::write(l.data_dir.join("config.toml"), "x").unwrap();
+        std::fs::write(l.data_dir.join(moku_core::taskbar::FILE_NAME), r#"{"changed":true,"previous_state":0}"#).unwrap();
+        let tb = fake_taskbar(moku_core::taskbar::ABS_AUTOHIDE, &l.data_dir);
+        uninstall_with(l, &UninstallOptions { delete_data: true, stop_timeout: Duration::from_secs(2) }, &quiet, &tb).unwrap();
+        assert_eq!(tb.state.get(), 0, "the taskbar is back as it was");
+        assert_eq!(tb.record_there_at_apply.get(), Some(true), "the record was still there when the taskbar was put back");
+        assert!(!l.data_dir.exists(), "and the data went afterwards");
+
+        // Without deleting the data the taskbar still goes back, and the record says it is done.
+        moku_core::paths::ensure_marked_dir(&l.data_dir).unwrap();
+        std::fs::write(l.data_dir.join(moku_core::taskbar::FILE_NAME), r#"{"changed":true,"previous_state":2}"#).unwrap();
+        let tb = fake_taskbar(moku_core::taskbar::ABS_AUTOHIDE | moku_core::taskbar::ABS_ALWAYSONTOP, &l.data_dir);
+        uninstall_with(l, &UninstallOptions { delete_data: false, stop_timeout: Duration::from_secs(2) }, &quiet, &tb).unwrap();
+        assert_eq!(tb.state.get(), moku_core::taskbar::ABS_ALWAYSONTOP);
+        assert_eq!(moku_core::taskbar::Record::load(&l.data_dir.join(moku_core::taskbar::FILE_NAME)), moku_core::taskbar::Record { changed: false, previous_state: 2 });
+
+        // A record that says Moku changed nothing (or no record at all) leaves the taskbar alone: even the user's own auto-hide.
+        std::fs::write(l.data_dir.join(moku_core::taskbar::FILE_NAME), r#"{"changed":false,"previous_state":0}"#).unwrap();
+        let tb = fake_taskbar(moku_core::taskbar::ABS_AUTOHIDE, &l.data_dir);
+        uninstall_with(l, &UninstallOptions { delete_data: true, stop_timeout: Duration::from_secs(2) }, &quiet, &tb).unwrap();
+        assert_eq!((tb.state.get(), tb.record_there_at_apply.get(), tb.reads.get()), (moku_core::taskbar::ABS_AUTOHIDE, None, 0));
+        let tb = fake_taskbar(moku_core::taskbar::ABS_AUTOHIDE, &l.data_dir);
+        uninstall_with(l, &UninstallOptions { delete_data: true, stop_timeout: Duration::from_secs(2) }, &quiet, &tb).unwrap();
+        assert_eq!((tb.state.get(), tb.record_there_at_apply.get()), (moku_core::taskbar::ABS_AUTOHIDE, None));
     }
 
     #[test]

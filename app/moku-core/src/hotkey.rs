@@ -67,7 +67,7 @@ impl Hotkey {
     }
 }
 
-/// The six global hotkeys of Moku. One combination can only belong to one of them.
+/// The seven global hotkeys of Moku. One combination can only belong to one of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Slot {
     /// `general.hotkey_toggle`: open / close the panel.
@@ -82,10 +82,12 @@ pub enum Slot {
     Ai,
     /// `quicklook.hotkey`: preview the file selected in File Explorer.
     QuickLook,
+    /// `tasks.hotkey`: show or hide the task card ("Mode tugas").
+    Tasks,
 }
 
 impl Slot {
-    pub const ALL: [Slot; 6] = [Slot::Panel, Slot::Quit, Slot::Launcher, Slot::Ocr, Slot::Ai, Slot::QuickLook];
+    pub const ALL: [Slot; 7] = [Slot::Panel, Slot::Quit, Slot::Launcher, Slot::Ocr, Slot::Ai, Slot::QuickLook, Slot::Tasks];
 
     /// What the user calls it (Indonesian, as in the settings).
     pub fn label(self) -> &'static str {
@@ -96,6 +98,7 @@ impl Slot {
             Slot::Ocr => "OCR",
             Slot::Ai => "Tanya AI",
             Slot::QuickLook => "Quick Look",
+            Slot::Tasks => "kartu tugas",
         }
     }
 
@@ -108,6 +111,7 @@ impl Slot {
             Slot::Ocr => "OCR",
             Slot::Ai => "Ask AI",
             Slot::QuickLook => "Quick Look",
+            Slot::Tasks => "the task card",
         }
     }
 
@@ -120,6 +124,7 @@ impl Slot {
             Slot::Ocr => &cfg.ocr.hotkey,
             Slot::Ai => &cfg.ai.hotkey,
             Slot::QuickLook => &cfg.quicklook.hotkey,
+            Slot::Tasks => &cfg.tasks.hotkey,
         }
     }
 
@@ -132,6 +137,7 @@ impl Slot {
             Slot::Ocr => cfg.ocr.enabled,
             Slot::Ai => cfg.ai.enabled,
             Slot::QuickLook => cfg.quicklook.enabled,
+            Slot::Tasks => cfg.tasks.enabled,
         }
     }
 }
@@ -172,7 +178,8 @@ mod tests {
         let c = Config::default();
         assert!(clashes(&c).is_empty(), "{:?}", clashes(&c));
         let all: Vec<String> = Slot::ALL.iter().map(|s| s.combo(&c).to_string()).collect();
-        assert_eq!(all, ["Alt+M", "Ctrl+Alt+Shift+Q", "Alt+Space", "Ctrl+Alt+T", "Ctrl+Alt+A", "Ctrl+Alt+Space"]);
+        assert_eq!(all, ["Alt+M", "Ctrl+Alt+Shift+Q", "Alt+Space", "Ctrl+Alt+T", "Ctrl+Alt+A", "Ctrl+Alt+Space", "Ctrl+Alt+J"]);
+        assert_eq!(Slot::ALL.len(), 7);
     }
 
     #[test]

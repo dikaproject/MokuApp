@@ -1,6 +1,6 @@
 //! Global hotkeys, in one place: who holds which combination, and one notice for every failure.
 //!
-//! Moku has five (panel, quit, launcher, OCR, Tanya AI: [`Slot`]). Each registers its own with
+//! Moku has seven (panel, quit, launcher, OCR, Tanya AI, Quick Look, the task card: [`Slot`]). Each registers its own with
 //! `RegisterHotKey` through [`register`], which
 //!
 //! * refuses a combination that another Moku feature already holds ([`Outcome::Clash`]): the later
@@ -114,6 +114,7 @@ fn pill_id(slot: Slot) -> &'static str {
         Slot::Ocr => "hotkey.ocr",
         Slot::Ai => "hotkey.ai",
         Slot::QuickLook => "hotkey.quicklook",
+        Slot::Tasks => "hotkey.tasks",
     }
 }
 

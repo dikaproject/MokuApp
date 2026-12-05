@@ -7,7 +7,7 @@
 
 use moku_core::Config;
 use moku_core::color::Rgb;
-use moku_core::config::{Animations, CornerAction, IslandStyle, Language, Material, OpenOn, Units};
+use moku_core::config::{Animations, Corner, CornerAction, IslandStyle, Language, Material, OpenOn, Units};
 use moku_core::hotkey::{self, Hotkey, Slot};
 use slint::SharedString;
 
@@ -47,6 +47,14 @@ const MATERIALS: [Material; 2] = [Material::Dark, Material::Black];
 const ANIMATIONS: [Animations; 3] = [Animations::Full, Animations::Reduced, Animations::Off];
 const UNITS: [Units; 2] = [Units::Metric, Units::Imperial];
 const CORNERS: [CornerAction; 5] = CornerAction::ALL;
+/// The picker of the task card's corner: the order of `tasks-corner` (the little screen's pads, top row first).
+const TASK_CORNERS: [Corner; 4] = [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight];
+/// `tasks.idle_minutes` is 0..=60 (0 = off).
+const TASKS_IDLE_MAX: i32 = 60;
+/// The Dock's ranges, the same as `[dock]` in the core: `icon_size` 32..=80 (DIP) and `magnification` 0..=100 (%).
+const DOCK_ICON_MIN: u32 = 32;
+const DOCK_ICON_MAX: u32 = 80;
+const DOCK_MAGNIFICATION_MAX: u32 = 100;
 
 fn ss(s: impl AsRef<str>) -> SharedString {
     SharedString::from(s.as_ref())
@@ -101,6 +109,17 @@ impl Form {
             capture_copy: c.capture.copy_to_clipboard,
             shelf_enabled: c.shelf.enabled,
             monitor_enabled: c.monitor.enabled,
+
+            tasks_enabled: c.tasks.enabled,
+            tasks_auto_show: c.tasks.auto_show,
+            tasks_corner: index_of(&TASK_CORNERS, &c.tasks.corner),
+            tasks_idle_minutes: c.tasks.idle_minutes as i32,
+            tasks_hotkey: ss(&c.tasks.hotkey),
+
+            dock_enabled: c.dock.enabled,
+            dock_icon_size: c.dock.icon_size as i32,
+            dock_magnification: c.dock.magnification as i32,
+            dock_hide_taskbar: c.dock.hide_taskbar,
 
             system_battery: c.system.battery,
             system_caps_lock: c.system.caps_lock,
@@ -172,6 +191,31 @@ impl Form {
                 None => cfg.quicklook.hotkey = ql.to_string(),
             },
         }
+
+        // --- Mode tugas: the card, its corner, the idle pause, and its own hotkey (not one another feature uses)
+        cfg.tasks.enabled = self.tasks_enabled;
+        cfg.tasks.auto_show = self.tasks_auto_show;
+        cfg.tasks.corner = pick(self.tasks_corner, &TASK_CORNERS, cfg.tasks.corner);
+        // Not clamped: 0 means "off", so a number the box should never have produced is no reason to guess one.
+        if (0..=TASKS_IDLE_MAX).contains(&self.tasks_idle_minutes) {
+            cfg.tasks.idle_minutes = self.tasks_idle_minutes as u32;
+        } else {
+            p.tasks_idle_minutes = ss(format!("Antara 0 dan {TASKS_IDLE_MAX} menit (0 = mati)"));
+        }
+        let tk = self.tasks_hotkey.trim();
+        match Hotkey::parse(tk) {
+            Err(e) => p.tasks_hotkey = ss(e),
+            Ok(_) => match hotkey::clash(cfg, Slot::Tasks, tk) {
+                Some(other) => p.tasks_hotkey = ss(&hotkey::clash_message(other)),
+                None => cfg.tasks.hotkey = tk.to_string(),
+            },
+        }
+
+        // --- Dock: the switch, "Sembunyikan taskbar Windows", and the two sliders (clamped to the config's ranges)
+        cfg.dock.enabled = self.dock_enabled;
+        cfg.dock.icon_size = clamp(self.dock_icon_size, DOCK_ICON_MIN, DOCK_ICON_MAX);
+        cfg.dock.magnification = clamp(self.dock_magnification, 0, DOCK_MAGNIFICATION_MAX);
+        cfg.dock.hide_taskbar = self.dock_hide_taskbar;
 
         // --- island
         cfg.island.style = pick(self.island_style, &STYLES, cfg.island.style);
@@ -275,13 +319,21 @@ fn parse_coord(s: &str, limit: f64) -> Result<f64, String> {
 impl Problems {
     /// True when nothing was rejected.
     pub fn is_clear(&self) -> bool {
-        self.hotkey_toggle.is_empty() && self.hotkey_quit.is_empty() && self.quicklook_hotkey.is_empty() && self.accent.is_empty() && self.prayer_lat.is_empty() && self.prayer_lon.is_empty()
+        self.hotkey_toggle.is_empty()
+            && self.hotkey_quit.is_empty()
+            && self.quicklook_hotkey.is_empty()
+            && self.tasks_hotkey.is_empty()
+            && self.tasks_idle_minutes.is_empty()
+            && self.accent.is_empty()
+            && self.prayer_lat.is_empty()
+            && self.prayer_lon.is_empty()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moku_core::config::{Dock, Tasks};
 
     #[test]
     fn form_from_default_config_applies_back_unchanged() {
@@ -498,6 +550,170 @@ mod tests {
         f.today_city = "  ".into();
         f.apply_to(&mut c);
         assert_eq!(c.today.city, "Surabaya");
+    }
+
+    // ---- Mode tugas ([tasks]) ---------------------------------------------------------------------
+
+    #[test]
+    fn tasks_round_trip() {
+        // The defaults come back as they were (a key the form does not touch would show up here).
+        let c = Config::default();
+        let f = Form::from_config(&c);
+        assert_eq!((f.tasks_enabled, f.tasks_auto_show, f.tasks_corner, f.tasks_idle_minutes), (true, true, 1, 5));
+        assert_eq!(f.tasks_hotkey.as_str(), "Ctrl+Alt+J");
+
+        // Every key away from its default: load -> form -> save keeps all of them, for every corner.
+        for (i, corner) in [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight].into_iter().enumerate() {
+            let mut loaded = Config::default();
+            loaded.tasks = Tasks { enabled: false, auto_show: false, corner, idle_minutes: 0, hotkey: "Ctrl+Alt+Shift+J".into() };
+            let form = Form::from_config(&loaded);
+            assert_eq!(form.tasks_corner, i as i32, "{corner:?}: the picker's index is the corner's place in the list");
+            let mut saved = Config::default();
+            assert!(form.apply_to(&mut saved).is_clear());
+            assert_eq!(saved.tasks, loaded.tasks, "{corner:?}");
+            // ... and through the file the island reads.
+            let (back, warnings) = Config::parse(&saved.to_toml());
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(back.tasks, loaded.tasks, "{corner:?}");
+        }
+
+        // The ends of the range, and a hotkey typed with spaces and in lower case (stored as typed, trimmed).
+        let mut f = Form::from_config(&Config::default());
+        f.tasks_idle_minutes = 60;
+        f.tasks_hotkey = " ctrl+alt+shift+j ".into();
+        let mut c = Config::default();
+        let p = f.apply_to(&mut c);
+        assert!(p.is_clear());
+        assert_eq!((c.tasks.idle_minutes, c.tasks.hotkey.as_str()), (60, "ctrl+alt+shift+j"));
+
+        // A corner index that is not a choice changes nothing.
+        let mut f = Form::from_config(&Config::default());
+        f.tasks_corner = 9;
+        let mut c = Config::default();
+        c.tasks.corner = Corner::BottomLeft;
+        f.apply_to(&mut c);
+        assert_eq!(c.tasks.corner, Corner::BottomLeft);
+    }
+
+    #[test]
+    fn tasks_hotkey_conflict_with_ocr_is_reported() {
+        let mut c = Config::default();
+        let mut f = Form::from_config(&c);
+        f.tasks_hotkey = "ctrl+alt+t".into();
+        let p = f.apply_to(&mut c);
+        assert_eq!(p.tasks_hotkey.as_str(), "Sudah dipakai OCR");
+        assert!(!p.is_clear());
+        assert_eq!(c.tasks.hotkey, "Ctrl+Alt+J", "nothing is saved");
+        // A switched-off feature holds no key.
+        c.ocr.enabled = false;
+        let p = f.apply_to(&mut c);
+        assert!(p.tasks_hotkey.is_empty());
+        assert_eq!(c.tasks.hotkey, "ctrl+alt+t");
+
+        // Not a hotkey at all: reported, the old one stays.
+        let mut c = Config::default();
+        let mut f = Form::from_config(&c);
+        f.tasks_hotkey = "Alt+Nope".into();
+        let p = f.apply_to(&mut c);
+        assert!(!p.tasks_hotkey.is_empty() && !p.is_clear());
+        assert_eq!(c.tasks.hotkey, "Ctrl+Alt+J");
+    }
+
+    #[test]
+    fn the_other_hotkey_fields_know_the_task_cards_key() {
+        // Quick Look and the panel / quit keys may not take Ctrl+Alt+J while Mode tugas is on ...
+        let mut c = Config::default();
+        let mut f = Form::from_config(&c);
+        f.quicklook_hotkey = "Ctrl+Alt+J".into();
+        f.general_hotkey_quit = "ctrl+alt+j".into();
+        let p = f.apply_to(&mut c);
+        assert_eq!(p.quicklook_hotkey.as_str(), "Sudah dipakai kartu tugas");
+        assert_eq!(p.hotkey_quit.as_str(), "Sudah dipakai kartu tugas");
+        assert_eq!((c.quicklook.hotkey.as_str(), c.general.hotkey_quit.as_str()), ("Ctrl+Alt+Space", "Ctrl+Alt+Shift+Q"), "nothing is saved");
+        // ... and take it once it is off (the card's own key moves out of the way, or it would clash in turn).
+        c.tasks.enabled = false;
+        f.tasks_enabled = false;
+        f.tasks_hotkey = "Ctrl+Alt+Shift+J".into();
+        f.general_hotkey_quit = "Ctrl+Alt+Shift+Q".into();
+        let p = f.apply_to(&mut c);
+        assert!(p.is_clear(), "{:?} {:?} {:?}", p.quicklook_hotkey, p.hotkey_quit, p.tasks_hotkey);
+        assert_eq!(c.quicklook.hotkey, "Ctrl+Alt+J");
+    }
+
+    #[test]
+    fn idle_minutes_out_of_range_is_a_problem() {
+        for bad in [-1, 61, 500] {
+            let mut c = Config::default();
+            c.tasks.idle_minutes = 12;
+            let mut f = Form::from_config(&c);
+            f.tasks_idle_minutes = bad;
+            let p = f.apply_to(&mut c);
+            assert!(!p.tasks_idle_minutes.is_empty(), "{bad}");
+            assert!(!p.is_clear(), "{bad}");
+            assert_eq!(c.tasks.idle_minutes, 12, "{bad}: the config keeps what it had");
+        }
+        // 0 (off) and 60 are fine.
+        for ok in [0, 1, 60] {
+            let mut c = Config::default();
+            let mut f = Form::from_config(&c);
+            f.tasks_idle_minutes = ok;
+            assert!(f.apply_to(&mut c).is_clear(), "{ok}");
+            assert_eq!(c.tasks.idle_minutes, ok as u32);
+        }
+        // The other keys of the section are still taken next to the bad one.
+        let mut c = Config::default();
+        let mut f = Form::from_config(&c);
+        f.tasks_idle_minutes = 99;
+        f.tasks_auto_show = false;
+        f.apply_to(&mut c);
+        assert!(!c.tasks.auto_show);
+    }
+
+    // ---- Dock ([dock]) ----------------------------------------------------------------------------
+
+    #[test]
+    fn form_roundtrips_dock_fields() {
+        // The defaults come back as they were (opt-in, 48 px, 60 %, taskbar hidden once the dock is on).
+        let f = Form::from_config(&Config::default());
+        assert_eq!((f.dock_enabled, f.dock_icon_size, f.dock_magnification, f.dock_hide_taskbar), (false, 48, 60, true));
+
+        // Every key away from its default, and both ends of both ranges: load -> form -> save keeps all of them,
+        // also through the file the island reads.
+        for (enabled, icon_size, magnification, hide_taskbar) in [(true, 64, 25, false), (true, 32, 0, true), (false, 80, 100, false)] {
+            let mut loaded = Config::default();
+            loaded.dock = Dock { enabled, icon_size, magnification, hide_taskbar };
+            let form = Form::from_config(&loaded);
+            assert_eq!((form.dock_enabled, form.dock_icon_size, form.dock_magnification, form.dock_hide_taskbar), (enabled, icon_size as i32, magnification as i32, hide_taskbar));
+            let mut saved = Config::default();
+            assert!(form.apply_to(&mut saved).is_clear());
+            assert_eq!(saved.dock, loaded.dock);
+            let (back, warnings) = Config::parse(&saved.to_toml());
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(back.dock, loaded.dock);
+        }
+
+        // The sliders cannot be dragged out of range, but a number that is clamped to the config's bounds is
+        // better than one the core loader would throw away (with a warning) for its default.
+        for (size, mag, want_size, want_mag) in [(10, -5, 32, 0), (31, 101, 32, 100), (81, 400, 80, 100), (-1, 0, 32, 0), (100_000, 100, 80, 100)] {
+            let mut f = Form::from_config(&Config::default());
+            f.dock_icon_size = size;
+            f.dock_magnification = mag;
+            let mut c = Config::default();
+            assert!(f.apply_to(&mut c).is_clear(), "{size} {mag}");
+            assert_eq!((c.dock.icon_size, c.dock.magnification), (want_size, want_mag), "{size} {mag}");
+            let (back, warnings) = Config::parse(&c.to_toml());
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(back.dock, c.dock);
+        }
+
+        // The dock keys do not disturb the neighbours: a form of a config with only the dock changed writes back
+        // that config and nothing else.
+        let mut loaded = Config::default();
+        loaded.dock.enabled = true;
+        loaded.dock.hide_taskbar = false;
+        let mut saved = Config::default();
+        assert!(Form::from_config(&loaded).apply_to(&mut saved).is_clear());
+        assert_eq!(saved, loaded);
     }
 
     #[test]

@@ -45,7 +45,7 @@ normal run plus `mokuctl debug …` to test a feature.
 
 | File | What |
 |---|---|
-| `main.rs` | args, single instance (mutex `Local\MokuIsland.SingleInstance`; a 2nd launch opens the panel of the 1st), DPI, DispatcherQueue (UI thread = COM STA), `OleInitialize`, message loop |
+| `main.rs` | args, single instance (mutex `Local\MokuIsland.SingleInstance`; a 2nd launch opens the panel of the 1st; with `MOKU_DEBUG=1` **and** `MOKU_DATA_DIR` the mutex name carries the hash of that folder, so a scratch island runs next to the real one and never wakes it), DPI, DispatcherQueue (UI thread = COM STA), `OleInitialize`, message loop |
 | `app.rs` | `App` (all feature-facing methods), `Ui::post`, `MeetingState`, `Redraw`, timers, view state machine, flush/diff, IPC + debug dispatch |
 | `registry.rs` | `Registry`, `TabSpec`, `order`, `ActionEvent`/`ActionKind`, `IpcKind`, `AppEvent`, `ServiceSpec` |
 | `activity.rs` | `Activity`, `priority`, `OSD_SECS` …, the pure priority `Stack` |
@@ -55,9 +55,9 @@ normal run plus `mokuctl debug …` to test a feature.
 | `features/lyrics/` | synced lyrics: `lrc.rs` (LRC parser, enhanced word stamps kept), `words.rs` (when each word is sung: real stamps or an estimate), `title.rs` (cleaning messy titles / artists for the lookup), `lrclib.rs` (the client: the request plan, `lookup` / `alternatives` over an injectable fetcher), `pick.rs` (judging and ranking LRCLIB entries), `view.rs` (the candidates, "Bukan lagu ini", the offset), `choices.rs` (`lyrics-choices.json`, the track key), `links.rs` (Genius / Musixmatch search addresses), `mod.rs` (service, cache, `LyricsState::handle`, the sung line) |
 | `shell/` | visual / hit / tray windows, input routing, hotkeys, fullscreen hide, tray menu; keyboard focus, IME, clipboard text (`keyboard.rs`); which monitor and where on it (`monitors.rs`, pure + tested); the input window's rectangle and region, which reaches up to the monitor's top edge over each shape's width (`hit.rs`, pure + tested) |
 | `ipc_server.rs` | named-pipe server, `Reply` |
-| `hotkeys.rs` | the five global hotkeys in one place (v0.3 fix): `register` refuses a combination another Moku feature holds (`Outcome::Clash`) and reports one another program holds (`Taken`), `announce` raises the one pill "Pintasan ... dipakai aplikasi lain" once per feature and combination; `moku_core::hotkey::{Slot, clash}` is the same rule for the settings app |
+| `hotkeys.rs` | the seven global hotkeys in one place (panel, quit, launcher, OCR, Tanya AI, Quick Look, the task card; v0.3 fix): `register` refuses a combination another Moku feature holds (`Outcome::Clash`) and reports one another program holds (`Taken`), `announce` raises the one pill "Pintasan ... dipakai aplikasi lain" once per feature and combination; `moku_core::hotkey::{Slot, clash}` is the same rule for the settings app |
 | `safety.rs` | `is_risky(name)` (programs and scripts are never opened from the island, shared by the downloads pill and the launcher), `reveal(path)` (Explorer with the file selected) |
-| `helper/` | the helper-process modes of `moku.exe` (`--launcher-index`, `--icons`): `pack.rs` (the cache file format, tested), `icon.rs` (shell icons), `sample.rs` (invented apps for screenshots) — see "Helper process" below |
+| `helper/` | the helper-process modes of `moku.exe` (`--launcher-index`, `--icons`, `--file-search`): `pack.rs` (the cache file format, tested), `icon.rs` (shell icons), `sample.rs` (invented apps for screenshots) — see "Helper process" below |
 | `config_watch.rs` | hot reload of `config.toml` |
 | `imaging.rs` | WIC decode / PNG encode → `ui::Image` |
 | `net.rs` | HTTP(S) over WinHTTP: `get` / `get_text`, and `request` (any method, headers, a body, the answer piece by piece, a `Cancel` token, redirects off, loopback never through the proxy). The updater has its own allowlisted fetch in `features/update/fetch.rs`; the settings app includes this file as is (`#[path]`) for the AI "Tes koneksi" |
@@ -77,6 +77,8 @@ normal run plus `mokuctl debug …` to test a feature.
 | `features/notify_mirror/` | Windows notifications on the island (v0.3, track Q): `listener.rs` (the `UserNotificationListener` service), `model.rs`, `otp.rs` (one-time code detection for "Salin kode"), `mod.rs` (the pill, the Notifikasi section) |
 | `features/bmkg/` | BMKG earthquakes (`quake.rs`) and weather warnings (`nowcast.rs`) for Hari ini (v0.3, track P) |
 | `features/glance/` | the exchange-rate (`rate.rs`) and air-quality (`aqi.rs`) chips of Hari ini (v0.3, track P) |
+| `features/tasks/` | Mode tugas (1.0): the to-do list as a task list (`store.rs`, `entry.rs`), time sessions in `worklog.jsonl` (`log.rs`, `track.rs`, `run.rs`, `idle.rs`, `focus.rs`), the report (`report.rs`), and the pinned glass card in a screen corner: `card.rs` (its five views as pure `Model` → `Node`), `place.rs` (corners, pure), `show.rs` (when it is there, pointer, text field, clock, hotkey, the island's pill), `window.rs` (its own top-most window on the island's compositor; see 9a and 13d) |
+| `features/dock/` | Moku Dock (1.0): the glass dock at the bottom of the screen, the room it takes, and the taskbar auto-hide that Moku always puts back; see 13c |
 | `features/<name>.rs` | **your file** |
 
 ## 2. Rules for feature tracks
@@ -131,6 +133,7 @@ pub fn register(r: &mut Registry) {
     r.on_config(on_config);                         // after start and after every config reload
     r.on_start(on_start);                           // once, island up (not in --state/--demo)
     r.on_exit(on_exit);                             // once on quit / logoff, before services stop
+    r.on_flush(on_flush);                           // after every flush the island draws (a window of your own redraws here)
     r.on_event(on_event);                           // AppEvent: focus hold, meeting, accent, panel …
     r.on_message(WM_SETTINGCHANGE, on_msg);         // window messages to the main window
     r.add_service(ServiceSpec { name: "myfeat", enabled: |c| c.myfeat.enabled, run: service });
@@ -182,7 +185,7 @@ Registering the same tab id, action prefix or IPC kind twice panics at startup (
 | `set_away(Away)` / `away()` | step the island out of the way: `Away::{Home, Fade, Slide{dx}, Hide}`. Compositor fade / shift of the whole island, input window hidden so clicks go through (9b); owned by `placement` |
 | `home_rect()` / `monitor_rect()` / `monitors()` | the island's resting rectangle (shape + bubble) and its monitor, physical px on the virtual desktop; the connected monitors |
 | `set_followed_monitor(Option<&str>)` | "follow the cursor": live on that monitor (device name), `None` = choose again from the config |
-| `activity_news() -> u64` / `top_priority() -> u8` | counter of "news" (activities added, transients set again) and the priority of the pill's activity (0 = idle) |
+| `activity_news() -> u64` / `top_priority() -> u8` / `busy_priority() -> u8` | counter of "news" (activities added, transients set again), the priority of the pill's activity (0 = idle), and the priority the auto-hide modes ask about: the highest of the activities that keep the island up (`Activity::not_busy()`, the task pill, does not count) |
 | `open_sheet(id, build)` / `close_sheet()` / `sheet()` | a feature's own panel-sized surface without the tab bar (§9a) |
 | `input(id)` / `input_mut(id)` | the core-owned `TextEdit` of text input `id` (§9a) |
 | `focus_input(id) -> bool` / `blur_input()` / `focused_input()` | give an input the keyboard / give it back (§9a) |
@@ -220,6 +223,7 @@ skipped at every step.
 | Focus holds notifications | `timer` (Task 4) — while focus runs and `timer.hold_notifications_in_focus` | `notify` (Task 6) | `app.set_focus_hold(bool)`, `app.focus_hold()`, event `AppEvent::FocusHoldChanged(bool)` (release held notifications on `false`) |
 | Meeting mode | `meeting` (Task 3) | `control` toggle (Task 2), `notify` privacy (Task 6) | `app.meeting() -> &MeetingState { active, app_name, mic_in_use, camera_in_use, mic_muted }`, `app.set_meeting(..)`, event `AppEvent::MeetingChanged`; to toggle from elsewhere: `app.dispatch_action("meeting.toggle", ActionKind::Click)` (the stub in `meeting.rs` already flips `active`) |
 | Accent colour | `media` (Task 2) from album art when `appearance.follow_album_color` | everyone drawing with the accent | `app.set_accent_override(Some(rgba))` / `None` when music stops; `app.accent()`; event `AppEvent::AccentChanged`. Tip: `image.average()` |
+| Focus cycle | `timer` — at every step of a focus cycle | `tasks` (the task a focus is linked to) | event `AppEvent::Focus(FocusPhase::{Work, Paused, Break, Stopped})`; the other way round `tasks` asks for a cycle with `app.dispatch_action("timer.focus", ActionKind::Click)` (13d) |
 | Tick only while visible | any feature with a tab | — | `TabSpec { tick: Some((Duration::from_secs(1), on_tick)), .. }` — called once when the tab is shown, then every interval, stopped when hidden / panel closed |
 
 Other events (`AppEvent`): `ConfigChanged`, `PanelOpened`, `PanelClosed`, `SheetOpened(id)`, `SheetClosed(id)`, `TabShown(id)`,
@@ -227,7 +231,9 @@ Other events (`AppEvent`): `ConfigChanged`, `PanelOpened`, `PanelClosed`, `Sheet
 nothing is rasterised or presented while hidden — `flush` skips — so stop drawing timers; see
 `app.is_hidden()`), `DataCleared` ("Hapus semua data" in the
 settings app, IPC `ClearData`: drop all user data you hold in memory and `cancel_save` your
-pending saves; the settings app deletes the files right after the island answered).
+pending saves; the settings app deletes the files right after the island answered), `Focus(FocusPhase)` (the timer's focus cycle moved on:
+`Work` started or resumed, `Paused`, `Break`, `Stopped` = reset, replaced by a plain countdown or switched off; a plain
+countdown reports nothing else, and a break that runs out is not `Stopped`; `features/tasks` follows it, see 13d).
 
 ## 6. Tabs
 
@@ -272,7 +278,7 @@ app.clear_activity("media.music");
 * The **split bubble** shows the best *persistent* activity other than the one in the pill.
 * Priorities (`activity::priority`): `AI_CARD` 100 · `DUE` 90 (timer done / reminder) ·
   `NOTIFICATION` 80 · `OSD` 70 (transient 1.5 s) · `WARNING` 65 (internet lost / battery low) ·
-  `MEETING` 60 · `PROGRESS` 55 · `TIMER` 50 · `MUSIC` 40 · `HEADS_UP` 30 (transient 6 s) · idle 0.
+  `MEETING` 60 · `PROGRESS` 55 · `TIMER` 50 · `MUSIC` 40 · the task pill 35 (`tasks.run`, `not_busy`, see 13d) · `HEADS_UP` 30 (transient 6 s) · idle 0.
 * The builder runs on every flush while visible: keep it pure and cheap; read your state.
 * Pill size = measured content (min height 36, max width 640). Use `ui::pill([...])` for the
   standard frame (36 tall, 14 side padding, 8 gaps). Big pills (AI card) are fine.
@@ -500,6 +506,14 @@ and give it the keyboard with `app.focus_input("launcher.q")`. The core then:
   went elsewhere (another window activated, a click outside) — the keyboard is already released
   then and nothing is given back.
 
+**A window of a feature's own** (the task card, `features/tasks/window.rs`): `app.focus_input_in(id, Some(hwnd))`
+does the same for that window instead of the island's hit window. The window is `WS_EX_NOACTIVATE` with `MA_NOACTIVATE`
+until then, its window procedure hands every message to `shell::keyboard::on_message` first (keys, IME, `WM_ACTIVATE`),
+and it takes the keyboard only for the user's own click into the field (the feature checks the click came from the
+pointer, not from a `mokuctl debug click`, which passes `None`: the caret is drawn, no window is touched).
+`blur_input()` and an activation lost to another window behave exactly as for the island. The caret is a compositor
+sprite there too (nothing ticks). `Registry::on_flush` is where such a window draws again when the island does.
+
 `app.blur_input()` releases the keyboard and gives the foreground back to the window that had it
 (only while the island still holds it). When something the user picked is started, call
 `app.allow_foreground_for(pid)` with the id of THAT process while the island still holds the
@@ -574,7 +588,7 @@ when it chooses the one to show and chooses again when the list changes (`media:
   (`activity_news`: up for 4 s), or the panel / a sheet opens or something urgent is shown (never
   hidden meanwhile; 1.2 s after). It hides again once the pointer has been away 900 ms (and the
   hold is over).
-* **Hide when idle** (`island.hide_when_idle`, `HideMode::WhenIdle`) is the same `Edge` machine with another `busy`: `pure_idle_busy(ui, top) = ui || top > 0` (`top` = `App::top_priority()`, 0 = only the idle clock), i.e. *any* activity in the pill keeps the island up: music (a paused player keeps its pill, so it counts until the session is gone), `timer.run` / `timer.watch` (countdown, focus, break and stopwatch are one persistent activity at `TIMER` priority, never a gap between focus and break), downloads, charging, calls, agent pills, notifications, cards. After the last activity ends it stays `IDLE_HOLD_MS` (2 s, `In::busy_hold_ms`; 1.2 s in the old mode) and then needs the usual 900 ms away from the pointer, so a track change or the next pill does not blink it. Hidden, the top edge reveals it with the same zone / dwell / band as the other mode. `AppEvent::ActivityStarted` (emitted by `set_activity` when the pill leaves the idle clock) takes a sample at once so the island appears without waiting for the next poll. The input window is hidden while `Away::Hide` (`set_passthrough`), which is why a hidden island never swallows clicks on a page's navbar. `HideMode` (`Island::hide_mode`): both flags on = "always" wins. `placement::poll_ms` is given `edge_waiting` (hidden *and* a hide mode on), so a pointer parked in a browser's tab strip while music keeps the island up is looked at at the slow rate.
+* **Hide when idle** (`island.hide_when_idle`, `HideMode::WhenIdle`) is the same `Edge` machine with another `busy`: `pure_idle_busy(ui, top) = ui || top > 0` (`top` = `App::busy_priority()`, 0 = only the idle clock and pills marked `Activity::not_busy()`), i.e. *any other* activity in the pill keeps the island up: music (a paused player keeps its pill, so it counts until the session is gone), `timer.run` / `timer.watch` (countdown, focus, break and stopwatch are one persistent activity at `TIMER` priority, never a gap between focus and break), downloads, charging, calls, agent pills, notifications, cards. After the last activity ends it stays `IDLE_HOLD_MS` (2 s, `In::busy_hold_ms`; 1.2 s in the old mode) and then needs the usual 900 ms away from the pointer, so a track change or the next pill does not blink it. Hidden, the top edge reveals it with the same zone / dwell / band as the other mode. `AppEvent::ActivityStarted` (emitted by `set_activity` when the pill leaves the idle clock) takes a sample at once so the island appears without waiting for the next poll. The input window is hidden while `Away::Hide` (`set_passthrough`), which is why a hidden island never swallows clicks on a page's navbar. `HideMode` (`Island::hide_mode`): both flags on = "always" wins. `placement::poll_ms` is given `edge_waiting` (hidden *and* a hide mode on), so a pointer parked in a browser's tab strip while music keeps the island up is looked at at the slow rate.
 * `placement::compose` merges the two (hidden wins); `poll_ms` is the polling cadence. All of it is
   unit-tested with simulated pointer paths.
 
@@ -792,6 +806,22 @@ every 10 minutes while in use; before the first index the previous cache is show
 the launcher's Shelf-file icons and the mixer's app icons (`control/mixer/wasapi.rs`). `launch()` itself
 (ShellExecute when the user presses Enter) still runs in the island, on a worker thread.
 
+Nothing starts a helper on a timer: the launcher only on open, the mixer only while the Kontrol tab shows
+the mixer view. A run is a process start, so callers ask less: `helper/asked.rs` (`Asked`, pure, tested with a
+fake clock) remembers a path the shell has no icon for (never asked again for 6 h, also after the mixer let go
+of Core Audio), holds all asking back after a failed helper (30 s, doubling to 30 min; the paths stay unknown),
+keeps two runs at least 10 s apart and a run to 64 paths. The mixer keeps one for the session.
+
+A third mode is not one-shot: `moku.exe --file-search` (v0.5) is the launcher's file and folder search.
+It keeps one OLE DB connection to the Windows Search index (`features/launcher/files/oledb.rs`, the only
+code that touches the search stack) and answers one-line requests over stdin / stdout (`files/proto.rs`)
+until the island closes its stdin; the island (`files/client.rs`, worker threads) starts it with the
+first search of a launcher use, lets it go 45 s after the launcher closes, and kills it when a request
+goes unanswered for 4 s. Why a helper that lives a while and not one per query (a process start plus the
+search stack's load is about 100 ms per key, against about 30 ms on a warm connection) nor the island itself (it would load the
+stack for good), and how typing stays responsive (130 ms debounce, request ids, "newest request wins" in
+the helper, previous rows refined instead of blinking), are in the doc comment of `files/mod.rs`.
+
 ## 13b. Phone transfer and the Shelf converter (`features/phone_send/`, `features/shelf/convert.rs`; v0.3, track R)
 
 A session is one temporary HTTP server. Nothing exists (no thread, no socket) while no session runs.
@@ -817,6 +847,53 @@ headers, then the approval. Server threads never touch the UI: they send `server
 "Disimpan ke Shelf" pill. Dependencies: `windows-future` (already part of the `windows` crate's tree)
 for the `MediaTranscoder` progress handler, and the `Media_Transcoding` / `Media_MediaProperties`
 features.
+
+## 13c. Moku Dock (`features/dock/`, `moku-core/src/taskbar.rs`; 1.0)
+
+A Mac-style glass dock at the bottom of the primary monitor: the pinned apps, a separator, then the running apps that are not pinned. Opt-in (`[dock] enabled = false`, also `icon_size` 32..=80, `magnification` 0..=100, `hide_taskbar`): while it is off every handler returns at once, and nothing is tracked, hooked or drawn. Turned on in Settings → Sistem → Dock, in the tray menu ("Dock", a checked item) or in `config.toml`; the handlers follow the config (`on_config`).
+
+| File | What |
+|---|---|
+| `dock/mod.rs` | `DockState`, `register` (config, exit, event and debug-action handlers), `start` / `stop`, the first run's pins |
+| `dock/model.rs` | **pure**: `items` (pins, then running apps), `eligible` (which windows count: the taskbar's rules), `magnify` (cosine falloff, up to 1.6x), `click` (what a click does) |
+| `dock/pins.rs`, `dock/lnk.rs` | `dock.json` (ordered `{name, target}`, written atomically; the first run imports the taskbar's pins read-only, none: File Explorer); a `.lnk` pin read once on a worker into its AUMID and target (`LnkCache`) |
+| `dock/windows.rs` | `snapshot` (the windows the taskbar would list, each with its app: AUMID, else the process, else the image path) and `Tracker` (below) |
+| `dock/icons.rs` | `IconCache`: 128 px premultiplied BGRA icons for the items on show only, made by the helper (`--icons` with a size, see 13a: the shell's icon code never loads in the island); an item that is gone is dropped after 30 s |
+| `dock/act.rs` | what a click does to Windows: launch (a worker thread, through the launcher's `launch` and its `is_risky` rule), activate, minimise, close (`WM_CLOSE`; never a `SendMessage` to another process), and the bounce of a launching icon |
+| `dock/appbar.rs` | the room (`AppBar`: `ABM_NEW` / `QUERYPOS` / `SETPOS` / `REMOVE`, so maximised windows stop above the dock) and the taskbar's auto-hide (below) |
+| `dock/view.rs`, `dock/menu.rs` | the glass on the island's compositor: a click-through visual window, a hit window shaped to the glass (it grows to the magnified area while the pointer is in), an invisible strip window that is the appbar; the native right-click menu |
+
+* **Never activates.** The dock's windows are `WS_EX_NOACTIVATE` and answer `WM_MOUSEACTIVATE` with `MA_NOACTIVATE`; a click uses the input the user just gave it to bring another app forward. The dock is hidden while the island is (`Shell::hidden()`: a full-screen app, a pause). `scene::reduce` turns magnification and the bounce off.
+* **Event driven, no polling.** `Tracker` is woken by the shell hook (`RegisterShellHookWindow`: created, destroyed, activated, redraw / title, flash) and by `EVENT_OBJECT_CLOAKED` / `UNCLOAKED` (virtual desktops, UWP); a burst of events becomes one snapshot 100 ms later (`Debounce`). The appbar's messages (another appbar, the work area, the display or DPI) become one re-placement 100 ms later. While the pointer is away there is no timer and no thread.
+* **Taskbar.** With the dock on and `hide_taskbar` on, `appbar::sync_taskbar` switches the taskbar to auto-hide with the official `SHAppBarMessage` `ABM_SETSTATE` (`moku_core::taskbar`; the same switch as Windows Settings). It still slides up when the pointer touches the bottom edge (the dock keeps 2 px clear of it). No registry, no Explorer patching, no killing or restarting Explorer. `taskbar::decide` is the whole policy, as a pure function: never touch a taskbar that already auto-hides, restore only what Moku changed, let go the moment the user changes it. The record `dock-taskbar.json` (`{changed, previous_state}`) is written **before** the taskbar is hidden, and a restore that did not take keeps it. It is restored when the dock goes off, when `hide_taskbar` goes off, at a normal exit (`on_exit`), on a data reset (the island on `DataCleared`, and the settings app's wipe, both before the record is deleted) and by the uninstaller (`moku-setup` reads the record). Moku does not save the change to Windows, so a crash or a kill leaves the taskbar hidden for that Explorer session only: a reboot or an Explorer restart brings it back, and the next start finds the record. A record that says Moku hid it next to a taskbar that reads visible is stale, not "the user undid it": the first turn of a run (`Session::sync`, which `appbar::reconcile_now` calls) drops it with `taskbar::drop_stale_record` before `decide`, so the dock, if still on, hides the taskbar again and records it; the user's own later change during a run still wins, and a taskbar that auto-hides already is never touched. `TaskbarCreated` (`appbar::on_taskbar_created`) reads the taskbar first with the same helper: a new taskbar (Explorer restarted) reads visible and the record goes, the same Explorer re-creating its taskbar (a DPI change) still reads hidden and the record stays, or nothing could put it back. The dock is "on" as `dock::wanted(cfg, interactive, paused)` says: `--state` / `--demo` never touch the taskbar, the room or the windows, and paused from the tray (`AppEvent::Paused` runs the `on_config` turn again) the dock stops, gives the room back and the taskbar goes back too (`Session::set_paused`, not a switch the user flipped). A data reset restores the taskbar and leaves it visible until the next start (re-hiding it would write a record the wipe deletes). If `ABM_SETSTATE` does not take on a Windows build, Moku opens `ms-settings:taskbar` with a one-line hint instead.
+* **Full screen.** The dock hides for `ABN_FULLSCREENAPP` through `appbar::fullscreen_holds`, with the island's filter (`shell::foreground_rules_out_fullscreen`: the desktop, which the shell hints as full screen after Win+D, and ordinary windows with a title bar are not full-screen apps); a stale hint ends at the next foreground change (`view::foreground_changed`, called from `windows::refresh`).
+* **Icons.** `run_icons_sized` answers per path with `helper::Reply` (`Icon`, `NoIcon`, `Failed`): an app without a shell icon is an answer (a tile is drawn, `fallback_glyph`), only a helper run that failed holds asking back for 30 s, and then only for what it failed on. An app that names its own AUMID keeps its process image (`WinInfo::image`, matching no pin) as the icon's second look and the relaunch's fallback (`model::image_fallback`, never `ApplicationFrameHost.exe`).
+* **Files** (in `paths::DATA_FILES`, so a data reset clears them): `dock.json`, `dock-taskbar.json`.
+
+## 13d. Mode tugas (`features/tasks/`; 1.0)
+
+The to-do list as a task list with a clock, and the pinned glass card in a screen corner that shows the task that runs. `[tasks]`: `enabled` (default on), `auto_show`, `corner`, `idle_minutes` (0..=60), `hotkey` (`Ctrl+Alt+J`). With `enabled = false` the list is the 0.4 to-do (Today tab, launcher, `mokuctl`, reminders) and nothing below the list runs. The model, the file rules, the rules of a run and the report are pure and tested without an `App`; the Windows parts are thin.
+
+| File | What |
+|---|---|
+| `tasks/mod.rs` | `TasksState`, `register`, the actions (below), carrying out the `Effect`s of `run`, the timers, the sleep / lock messages and what other features call: `todos`, `add`, `running`, `spent`, `day_total`, `ai_view` |
+| `tasks/store.rs`, `tasks/entry.rs` | **pure**: `Todo` and `todo.json` (`client`, `estimate_min`, `done_at`, `created` are optional and skipped when empty, so an old file loads and an untouched list writes the same bytes; ids are never reused: `next_id` = the highest id of the list and of the worklog, read once at load, + 1; `MAX_OPEN` 200 counts open tasks only; done tasks older than 30 days leave at load, a done task without `done_at` is stamped then), and the words of a new task (`parse`: `@client`, `~estimate`, the rest to `today::due`; `parse_due_only` while `[tasks] enabled` is off) |
+| `tasks/log.rs`, `tasks/track.rs` | **pure** file rules and sums: `Session`, `worklog.jsonl` (one JSON line per closed session, a torn line is skipped, a session never crosses local midnight), `worklog-run.json` (`Run { task, start, seen }`), `Journal` (an append that fails is kept and tried again, and the checkpoint stays as it was meanwhile); `Tracker` (one task runs at a time), `spent`, `day_total` |
+| `tasks/run.rs`, `tasks/idle.rs`, `tasks/focus.rs` | **pure**: the life of a run as state changes (`start`, `pause`, `done`, `list_changed`, `tick`, `idle_answer`, `absent` / `woke` / `back`, `recover_leftover`, `focus_event`, `exit`, `cleared`) that return `Effect`s (`Append`, `WriteRun`, `ClearRun`, `Redraw`, `ListChanged`, `Arm`, `Disarm`, `AskTimer`, `CancelAskTimer`, `WatchSession`, `StartFocusTimer`); the idle rule (`step`; `last_input_unix` is the one `GetLastInputInfo` call); the focus link rule |
+| `tasks/report.rs` | `Period` (week Monday to Sunday, or month), `aggregate` (per client, largest first), `csv` (the Windows list separator from `GetLocaleInfoEx`, UTF-8 with a BOM), `export_to` (the Downloads folder, `create_new` so no file is replaced), `view` (the report's body) |
+| `tasks/card.rs`, `tasks/place.rs` | the card's five views (`Compact`, `Expanded`, `Adding`, `Question`, `Report`) as a pure `Model` → `Node` with fixed row heights, so the size is known without measuring; the four corners of the work area (pure) |
+| `tasks/show.rs`, `tasks/window.rs` | when the card is there, the pointer, the text field, the clock, the hotkey and the island's pill; the card's Win32 window |
+
+* **Ownership.** The list left `TodayState`: `today` reads it through `tasks::todos` and is told of a change by `today::todos_changed`; the launcher's `todo` / `tugas`, `mokuctl todo add` (`IpcKind::Todo`, handled in `tasks`), the AI context (`tasks::ai_view`) and "Hapus semua data" (`AppEvent::DataCleared`) go through `tasks` too. `[tasks] enabled` and `[today] enabled` do not depend on each other.
+* **Time.** One task runs at a time. A session is appended to `worklog.jsonl` when it closes (pause, another task, done, delete, sleep, lock, `[tasks]` off, exit) and the running one is checkpointed in `worklog-run.json` at most once a minute (`CHECKPOINT_SECS`, on the 30 s chain). The order of the effects keeps a crash harmless: a session is appended before the checkpoint that covered it is rewritten or removed. A leftover checkpoint closes at its `seen` at the next start (`on_start`, normal island only; it runs even with `[tasks]` off, so tracked time is never dropped). `WM_POWERBROADCAST` and `WM_WTSSESSION_CHANGE` (registered with `WTSRegisterSessionNotification` the first time a task starts) close the run at once, and waking or unlocking asks `Question::Resume` instead of resuming. The two small worklog writes are done at once on the UI thread (a line, or a few bytes, at a start, a stop and once a minute: they have to be on disk before the next step); the list (`todo.json`) goes through `App::save_later`.
+* **Idle and cost.** The 30 s chain (`tick`) is armed by `Effect::Arm` and cancelled by `Effect::Disarm`: it exists only while a task runs, and asks `GetLastInputInfo` only when `run::polls_input` says the answer matters. An idle question nobody answers for 2 minutes is "Potong" (one `app.after`), but not while `Shell::hidden()`: `run::ask_expiry` says `Wait`, the timer is armed again (the same shape as the card's grace), and `AppEvent::Visibility(true)` starts the 2 minutes anew, so a full-screen call is never cut unseen; a sleep during the wait is the late tick's (`run::tick`), and `idle_answer` treats a silent 30 s chain, not an old question, as a sleep. The feature starts no thread. `todo.json` and `worklog.jsonl` are read once, when the list is first needed (`ensure_loaded`, at start), and the sessions stay in memory (about 100 bytes each on disk, some 20 a day for a heavy user). With no task running there is no timer, nothing is polled and the card's window does not exist; the hotkey is the only thing registered. The clock chain redraws only while the card or the island's pill shows a clock: on the minute, and each second only while the card is expanded.
+* **`AppEvent::Focus`.** `features/timer.rs` emits `Focus(FocusPhase)` as the focus cycle moves (see the events in 5). `tasks::on_event` hands it to `run::focus_event` for the task the focus is linked to (`TasksState::focus_link`), by the rules of `focus.rs`: pausing the focus pauses the task, a break closes the session, nothing starts by itself after a break, the next "Mulai fokus" starts the linked task again; the link ends with another task, a pause, a finish or a delete of the linked task, or `Stopped`; ending the link never stops the timer. The link is made by the action `tasks.focus` (`Effect::StartFocusTimer` dispatches `timer.focus`; it needs `[timer] enabled`), so notifications are held exactly as the focus timer does.
+* **The card's window (the island's second window).** `window.rs`: a separate top-most tool window, a plain non-layered popup owned by `main_hwnd()` with `WS_EX_NOACTIVATE` and `WS_EX_NOREDIRECTIONBITMAP`; it takes the mouse itself (no hit window) and answers `WM_MOUSEACTIVATE` with `MA_NOACTIVATE`. DWM gives it the rounded corners (`DWMWCP_ROUND`), the shadow and the hairline, and the shadow lies outside the window, so there is no click-through shadow to cut out. The content is a UI kit `Node` tree laid out and rasterised into one sprite by the island's own `Gfx`, through `Gfx::share()` (the window builds no Direct3D / Direct2D device of its own), on a `DesktopWindowTarget` made on the island's `Compositor`, over a flat tint from `[appearance] material`. Windows 11's acrylic (`DWMWA_SYSTEMBACKDROP_TYPE`) is wired up too, but DWM paints it flat grey on a window that is never the active one, so `SYSTEM_ACRYLIC` is `false` and the card ships on the island's no-blur tint (Dark 0.72 / 0.88, Black 0.90 / 0.95); with `MOKU_DEBUG=1`, `MOKU_TASKS_BACKDROP=tint|acrylic` forces either look. The backdrop is checked again on `WM_SETTINGCHANGE` and `WM_DWMCOMPOSITIONCHANGED`. The window exists only while the card is shown: `show::sync` makes it and drops it, and dropping the `CardWindow` frees its visuals, surfaces and caches. It takes the keyboard only for the user's own click into its field (`App::focus_input_in`, 9a) and gives it back on Enter, Esc or a click outside. It draws again after the island does (`Registry::on_flush`).
+* **When it shows.** `should_show(enabled, pinned, user_hidden, running, shell_hidden, question)` is the whole rule (pure): never while `Shell::hidden()` is true (paused, a full-screen app, an app of `hide_apps`, a capture) and a question shows even if the user hid the card; the island's own hide modes (`hide_until_edge`, `hide_when_idle`) do not hide it. A task starting shows it (`auto_show`); 10 s after the last one stops it hides unless pinned. It sits in one of the four corners of the work area of the island's monitor (`place.rs`, a 12 px margin, the top corners keep clear of the island), expands 150 ms after the pointer comes and collapses 600 ms after it leaves unless pinned, typing or a question; a drag snaps to the nearest corner and saves it to `[tasks] corner` with `App::update_config`.
+* **Actions** (`tasks.<name>[:<arg>]`, the full list is the doc comment of `tasks::on_action`). `tasks.toggle` shows the card, or hides it when it is up (the hotkey, the island's pill, the tray's "Tugas"); `tasks.open` only shows it (the launcher's "Buka kartu tugas"); `start:<id>`, `pause`, `done:<id>`, `undone:<id>`, `focus`, the answers `idle_cut` / `idle_keep` / `resume` / `dismiss_resume`, the report's `report_kind` / `report_step` / `report_client` / `report_export`, and the card's own (`pin`, `expand`, `collapse`, `add_open`, `add_commit`, `add_start`, `chip`, `pick_*`, `report`, `back`) are what the Today tab and `mokuctl debug click` call too. With `[tasks] enabled = false` nothing starts (`start`, `focus`); finishing and opening tasks again still works.
+* **The island's pill.** While a task runs and the card is not up, the activity `tasks.run` (priority 35, `Activity::not_busy()`: it does not count for the hide modes and never brings an auto-hidden island up) shows a dot, the title and the clock, and a click is `tasks.toggle`.
+* **Hotkey.** `Slot::Tasks`, `[tasks] hotkey` (`Ctrl+Alt+J`), registered through `hotkeys::register` only while `[tasks] enabled` is on and the hotkeys are not let go; `show::on_hotkey` is its `WM_HOTKEY` handler. The settings app lists it on the Pintasan page and checks it like the others (`moku_core::hotkey::clash`), and Mode tugas is a section of its Fokus page.
+* **Files** (in `paths::DATA_FILES`): `todo.json`, `worklog.jsonl`, `worklog-run.json`. The CSV of a report is written to the user's Downloads folder only when "Ekspor CSV" is pressed.
 
 ## 14. Testing your feature
 
@@ -872,11 +949,17 @@ features.
   | `ocr.debug_start` / `ocr.debug_region:<x>,<y>,<w>,<h>` | the OCR overlay over a *synthetic* picture of rendered text (never the real screen), then choose that rectangle of it as if it had been dragged; the debug run does not write the real clipboard |
   | `phone.sample:<waiting\|send\|connected\|card\|card-risky\|progress\|done\|text\|done-pill>` | the phone-transfer session card and pills with sample data (a sample address, never a real one; no server) |
   | `shelf.debug_converting:<tile>:<percent>` / `:off` | a conversion progress ring on a Shelf tile without converting anything |
+  | `tasks.debug_seed` / `tasks.debug_question:<idle\|resume\|off>` | the list becomes four invented tasks / the card's idle or "Lanjutkan?" question about the first open task |
+  | `dock.debug_hover:<slot\|off>` / `debug_click:<slot>[:m\|:s]` / `debug_drag:<from>:<to>[:hold]` / `debug_release` / `debug_menu:<slot>[:<ms>]` / `debug_cmd:<slot>:<new\|pin\|unpin\|close>` | the dock's pointer and menu without the real pointer (slot 0 is the Start button, then the items); `debug_state`, `debug_scale`, `debug_bounce`, `debug_dot`, `debug_hidden`, `debug_fullscreen`, `debug_snapshot`, `debug_items` and `debug_notepad_open` / `_close` inspect and drive the rest (see `dock/view.rs`, `dock/mod.rs`) |
+  | `tasks.debug_mouse:<move\|down\|up\|click\|leave\|wheel\|wheeldown>:<x>:<y>` / `tasks.debug_cursor:<x>:<y>\|real` | a pointer message posted to the task card's own window (physical px from its corner) / where a drag reads the pointer, so hover, click, wheel and drag-to-corner can be played without the real pointer; `debug state` has a `tasks` object (view, rect, hits, timers) |
 
   Name new test hooks `<feature>.sample…` or `<feature>.debug_…` so they are gated too.
 * Never click, scroll or type into windows that aren't the island; never restart Explorer.
 * Only one island at a time (single-instance mutex); stop it with tray → Keluar,
-  Ctrl+Alt+Shift+Q, or `Stop-Process -Name moku` before rebuilding.
+  Ctrl+Alt+Shift+Q, or `Stop-Process -Name moku` before rebuilding. Exception: a scratch island
+  (`MOKU_DEBUG=1` with `MOKU_DATA_DIR`) has a mutex name and a pipe of its own, so it runs beside
+  the real one. Its hotkeys are then "Taken" (the real island holds them), and it must not touch the
+  real data folder, the Run key or the real island's windows. Stop only your own process (its pid).
 
 ## 15. Things that are easy to get wrong
 

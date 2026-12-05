@@ -325,7 +325,7 @@ fn collect_inputs(app: &App, selection_text: Option<String>, facts: Vec<String>)
     let hm = |ts: i64| chrono::DateTime::from_timestamp(ts, 0).map(|d| d.with_timezone(&Local).format("%H:%M").to_string()).unwrap_or_default();
     let (mut todos, mut weather) = (vec![], None);
     if t.todos || t.weather {
-        let (open, w) = super::today::ai_view(app);
+        let (open, w) = super::tasks::ai_view(app);
         if t.todos {
             todos = open;
         }

@@ -18,6 +18,8 @@ toml.workspace = true
 workspace = true
 features = [
     "Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging",
+    # The dock's taskbar auto-hide (taskbar.rs): SHAppBarMessage ABM_GETSTATE / ABM_SETSTATE
+    "Win32_UI_Shell",
     # Tanya AI (v0.3 track M): Credential Manager (secrets.rs), CNG + DPAPI (aimem.rs)
     "Win32_Security_Credentials", "Win32_Security_Cryptography",
 ]

@@ -811,7 +811,9 @@ mod tests {
         assert_eq!(problems(&v, &c).hotkey.as_deref(), Some("Sudah dipakai OCR"), "the OCR hotkey (on by default) is taken, in any spelling");
         v.hotkey = "Space".into();
         assert!(problems(&v, &c).hotkey.is_some());
-        v.hotkey = "Ctrl+Alt+J".into();
+        v.hotkey = "ctrl+alt+j".into();
+        assert_eq!(problems(&v, &c).hotkey.as_deref(), Some("Sudah dipakai kartu tugas"), "the task card's hotkey (on by default) is taken too");
+        v.hotkey = "Ctrl+Alt+K".into();
         assert_eq!(problems(&v, &c).hotkey, None);
     }
 

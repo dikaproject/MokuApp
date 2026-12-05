@@ -44,7 +44,7 @@ mod tests {
     use super::*;
 
     fn todo(id: u64, due: Option<i64>) -> Todo {
-        Todo { id, text: format!("t{id}"), done: false, due, fired: false }
+        Todo { id, text: format!("t{id}"), due, ..Todo::default() }
     }
 
     #[test]

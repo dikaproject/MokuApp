@@ -54,6 +54,21 @@ export component PintasanPage inherits Page {
             }
         }
     }
+
+    SectionLabel { text: "Kartu tugas"; }
+    Card {
+        Setting {
+            first: true;
+            title: "Tampilkan atau sembunyikan kartu tugas";
+            subtitle: Cfg.problems.tasks-hotkey != "" ? Cfg.problems.tasks-hotkey : "Bawaan Ctrl+Alt+J. Mode tugas dinyalakan di halaman Fokus & pengingat";
+            Field {
+                width: 200px;
+                text: Cfg.f.tasks-hotkey;
+                invalid: Cfg.problems.tasks-hotkey != "";
+                edited(t) => { Cfg.f.tasks-hotkey = t; Cfg.commit(); }
+            }
+        }
+    }
     Text {
         text: "Tombol pintas baru dipakai setelah island memuat ulang pengaturan (beberapa detik). Nilai yang tidak valid tidak disimpan.";
         font-size: Theme.fs-small;

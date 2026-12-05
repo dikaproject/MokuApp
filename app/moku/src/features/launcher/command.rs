@@ -1,7 +1,8 @@
-//! What a launcher query asks for: a search, a sum, `todo <text>`, `timer <duration>`, or
-//! `> <settings page>`. Pure, unit-tested.
+//! What a launcher query asks for: a search, a sum, a unit or currency conversion, `todo <text>`,
+//! `timer <duration>`, or `> <settings page>`. Pure, unit-tested.
 
 use super::calc::{self, CalcError};
+use super::convert;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -9,7 +10,9 @@ pub enum Command {
     Empty,
     Search(String),
     Calc(Result<f64, CalcError>),
-    /// `todo <text>` (empty text: show the hint).
+    /// `10 km ke mil`, `100 usd ke idr`, or the start of one (`10 km ke`).
+    Convert(convert::Parsed),
+    /// `todo <text>` / `tugas <text>` (empty text: the hint and "Buka kartu tugas"). There is no `task` word: "task manager" is a search.
     Todo(String),
     /// `timer <duration>`: seconds, `None` while it cannot be read yet.
     Timer(Option<u64>),
@@ -51,6 +54,11 @@ pub fn parse(query: &str) -> Command {
     }
     if calc::looks_like_calc(q) {
         return Command::Calc(calc::eval(q));
+    }
+    // After the sum (which has no letters) and before the search: only when the whole query is
+    // `<number> <unit> <connector> <unit>` or its beginning.
+    if let Some(c) = convert::parse(q) {
+        return Command::Convert(c);
     }
     Command::Search(q.to_string())
 }
@@ -167,6 +175,23 @@ mod tests {
     }
 
     #[test]
+    fn conversions_come_after_sums_and_before_searches() {
+        for q in ["10 km ke mil", "5 kg in lb", "30 c ke f", "100 usd ke idr", "1,5 jam ke menit", "10 km ke", "10 km ke kg"] {
+            assert!(matches!(parse(q), Command::Convert(_)), "{q}");
+        }
+        // A sum stays a sum; todo / timer / ocr / `>` / `?` keep their words even with units in them.
+        assert_eq!(parse("2+2"), Command::Calc(Ok(4.0)));
+        assert_eq!(parse("todo 5 kg ke lb"), Command::Todo("5 kg ke lb".into()));
+        assert_eq!(parse("timer 90 detik"), Command::Timer(Some(90)));
+        assert!(matches!(parse("? 10 km ke mil"), Command::Ask(_)));
+        assert!(matches!(parse("> 10 km ke mil"), Command::Settings(_)));
+        // Whatever is not a whole conversion is searched.
+        for q in ["10 km", "3d builder", "2 in 1 laptop", "7 zip", "vlc to mp3", "10 km ke foobar"] {
+            assert_eq!(parse(q), Command::Search(q.into()), "{q}");
+        }
+    }
+
+    #[test]
     fn ocr_command() {
         for q in ["ocr", "OCR", "  ocr  ", "Ocr\t"] {
             assert_eq!(parse(q), Command::Ocr, "{q}");
@@ -178,6 +203,16 @@ mod tests {
         assert_eq!(parse("OCR Reader Pro"), Command::Search("OCR Reader Pro".into()));
         assert_eq!(parse("ocr layar"), Command::Search("ocr layar".into()));
         assert_eq!(parse("ocr screen"), Command::Search("ocr screen".into()));
+    }
+
+    /// Mode tugas adds no `task` word: "task manager" and "task scheduler" are apps. `todo` and `tugas` are the commands.
+    #[test]
+    fn task_word_is_still_a_search() {
+        for q in ["task manager", "Task Scheduler", "task", "taskbar", "tasks 3"] {
+            assert_eq!(parse(q), Command::Search(q.into()), "{q}");
+        }
+        assert_eq!(parse("tugas"), Command::Todo(String::new()));
+        assert_eq!(parse("TUGAS Revisi logo @Kopi_Senja ~2j"), Command::Todo("Revisi logo @Kopi_Senja ~2j".into()));
     }
 
     #[test]

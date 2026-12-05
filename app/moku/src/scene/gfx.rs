@@ -105,14 +105,31 @@ impl Gfx {
         }
     }
 
+    /// A second handle on the same Direct3D / Direct2D / DirectWrite devices and the same composition
+    /// graphics device, with caches (text formats, measurements) of its own. For a window that comes and
+    /// goes (the task card) and draws with the island's compositor: it must not build devices of its own
+    /// on every show, and its caches go away with it. Surfaces made through it belong to the island's
+    /// compositor.
+    pub fn share(&self) -> Gfx {
+        Gfx {
+            factory: self.factory.clone(),
+            dwrite: self.dwrite.clone(),
+            device: self.device.clone(),
+            d2d: self.d2d.clone(),
+            dxgi: self.dxgi.clone(),
+            families: self.families.clone(),
+            formats: RefCell::default(),
+            measures: RefCell::default(),
+        }
+    }
+
     /// Give back memory held for surfaces and drawing resources that are no longer used (after
     /// the panel closed): the composition surface atlas, Direct2D's resource caches and the
     /// D3D (WARP) device's internal buffers. These are real frees, not page eviction; anything
     /// needed again is recreated on the next draw.
     pub fn trim(&self) {
         // Text formats and measurements of the panel's strings: rebuilt on demand (a few µs each).
-        *self.measures.borrow_mut() = HashMap::new();
-        *self.formats.borrow_mut() = HashMap::new();
+        self.clear_text_caches();
         let _ = self.device.Trim();
         unsafe {
             self.d2d.ClearResources(0);
@@ -128,8 +145,25 @@ impl Gfx {
     }
     /// Create a surface of `w`×`h` DIP rasterised at `scale`, and draw into it in DIP coordinates.
     pub fn surface(&self, w: f32, h: f32, scale: f32, draw: impl FnOnce(&Ctx) -> Result<()>) -> Result<CompositionDrawingSurface> {
-        let size = Size { Width: (w * scale).ceil().max(1.0), Height: (h * scale).ceil().max(1.0) };
-        let surf = self.device.CreateDrawingSurface(size, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
+        let surf = self.new_surface(w, h, scale)?;
+        self.draw_into(&surf, scale, draw)?;
+        Ok(surf)
+    }
+
+    /// The pixels of a surface of `w`×`h` DIP at `scale` (never empty).
+    pub fn surface_px(w: f32, h: f32, scale: f32) -> (u32, u32) {
+        (((w * scale).ceil().max(1.0)) as u32, ((h * scale).ceil().max(1.0)) as u32)
+    }
+
+    /// An empty surface of `w`×`h` DIP at `scale` ([`Gfx::surface_px`] pixels).
+    pub fn new_surface(&self, w: f32, h: f32, scale: f32) -> Result<CompositionDrawingSurface> {
+        let (pw, ph) = Gfx::surface_px(w, h, scale);
+        self.device.CreateDrawingSurface(Size { Width: pw as f32, Height: ph as f32 }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)
+    }
+
+    /// Draw a whole picture into a surface that exists already (cleared first): a window that redraws every
+    /// second keeps one surface and one brush instead of making and freeing both each time.
+    pub fn draw_into(&self, surf: &CompositionDrawingSurface, scale: f32, draw: impl FnOnce(&Ctx) -> Result<()>) -> Result<()> {
         unsafe {
             let interop: ICompositionDrawingSurfaceInterop = surf.cast()?;
             let mut off = POINT::default();
@@ -143,7 +177,7 @@ impl Gfx {
             interop.EndDraw()?;
             r?;
         }
-        Ok(surf)
+        Ok(())
     }
 
     /// Run `f` with an extra translation applied.
@@ -159,6 +193,12 @@ impl Gfx {
             ctx.SetTransform(&m);
             r
         }
+    }
+
+    /// Forget every text format and measurement this handle made (the next text rebuilds the ones it needs).
+    pub fn clear_text_caches(&self) {
+        *self.measures.borrow_mut() = HashMap::new();
+        *self.formats.borrow_mut() = HashMap::new();
     }
 
     pub fn clear_measure_cache(&self) {

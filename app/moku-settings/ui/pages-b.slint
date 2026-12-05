@@ -164,6 +164,20 @@ export component FiturPage inherits Page {
         }
         Row {
             FeatureTile {
+                glyph: "\u{E762}"; title: "Mode tugas"; subtitle: "Jalankan task dan catat waktunya di kartu kaca kecil";
+                page: 8;
+                checked: Cfg.f.tasks-enabled;
+                toggled(v) => { Cfg.f.tasks-enabled = v; Cfg.commit(); }
+            }
+            FeatureTile {
+                glyph: "\u{E745}"; title: "Dock"; subtitle: "Bar aplikasi kaca di bawah layar, ala Mac";
+                page: 10;
+                checked: Cfg.f.dock-enabled;
+                toggled(v) => { Cfg.set-dock(v); }
+            }
+        }
+        Row {
+            FeatureTile {
                 glyph: "\u{E8EA}"; title: "Moku Link"; subtitle: "Sambungkan HP lewat Wi-Fi (aplikasi pendamping Android)";
                 soon: true;
             }

@@ -57,16 +57,19 @@ pub struct Activity {
     pub pill: Build,
     /// Compact content (≈ 36 × 36) for the split bubble; `None` = a generic dot.
     pub bubble: Option<Build>,
+    /// Does this activity keep an auto-hidden island on screen ("hide when idle", "hide until the edge")?
+    /// Everything does, except what the user asked to be unobtrusive ([`Activity::not_busy`]).
+    pub keeps_island_up: bool,
 }
 
 impl Activity {
     pub fn persistent(id: impl Into<String>, priority: u8, pill: impl Fn(&App) -> Node + 'static) -> Activity {
-        Activity { id: id.into(), priority, duration: None, tab: None, pill: Rc::new(pill), bubble: None }
+        Activity { id: id.into(), priority, duration: None, tab: None, pill: Rc::new(pill), bubble: None, keeps_island_up: true }
     }
 
     /// `secs` is clamped to 0.1 s – 24 h (NaN / negative / infinite values from IPC included).
     pub fn transient(id: impl Into<String>, priority: u8, secs: f32, pill: impl Fn(&App) -> Node + 'static) -> Activity {
-        Activity { id: id.into(), priority, duration: Some(transient_duration(secs)), tab: None, pill: Rc::new(pill), bubble: None }
+        Activity { id: id.into(), priority, duration: Some(transient_duration(secs)), tab: None, pill: Rc::new(pill), bubble: None, keeps_island_up: true }
     }
 
     pub fn tab(mut self, tab: &'static str) -> Activity {
@@ -79,9 +82,22 @@ impl Activity {
         self
     }
 
+    /// The pill is shown while the island is up, but never makes an auto-hidden island come up or stay up (the
+    /// task pill: "a running task does not force an auto-hidden island to show").
+    pub fn not_busy(mut self) -> Activity {
+        self.keeps_island_up = false;
+        self
+    }
+
     pub fn is_persistent(&self) -> bool {
         self.duration.is_none()
     }
+}
+
+/// The priority that counts for the auto-hide modes: the highest of the activities that keep the island up
+/// (`(priority, keeps_island_up)` of each), 0 when there is none. Pure.
+pub fn busy_priority(activities: impl IntoIterator<Item = (u8, bool)>) -> u8 {
+    activities.into_iter().filter(|(_, keeps)| *keeps).map(|(p, _)| p).max().unwrap_or(0)
 }
 
 /// Never panics, whatever a pipe client sends.
@@ -188,6 +204,32 @@ impl<T> Stack<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pill_that_is_not_busy_never_keeps_an_auto_hidden_island_up() {
+        use crate::features::placement::{pure_hide_busy, pure_idle_busy};
+        use moku_core::config::HideMode;
+        // The task pill (35) alone: nothing keeps "hide when idle" or "hide until the edge" from hiding.
+        let pill_alone = busy_priority([(35, false)]);
+        assert_eq!(pill_alone, 0);
+        assert!(!pure_idle_busy(false, pill_alone));
+        assert!(!pure_hide_busy(HideMode::WhenIdle, false, pill_alone, || true));
+        assert!(!pure_hide_busy(HideMode::Always, false, pill_alone, || true));
+        // Something that does keep it up still does, whatever order, and the not-busy pill on top changes nothing.
+        let with_music = busy_priority([(priority::MUSIC, true), (35, false)]);
+        assert_eq!(with_music, priority::MUSIC);
+        assert!(pure_idle_busy(false, with_music));
+        let with_heads_up = busy_priority([(35, false), (priority::HEADS_UP, true)]);
+        assert_eq!(with_heads_up, priority::HEADS_UP, "a lower pill below it still counts");
+        assert!(pure_idle_busy(false, with_heads_up));
+        // Nothing at all, and an ordinary pill of the same priority (the old behaviour for everyone else).
+        assert_eq!(busy_priority([]), 0);
+        assert!(pure_idle_busy(false, busy_priority([(35, true)])), "a pill that is busy keeps it up");
+        // The builder flips only that flag.
+        let a = Activity::persistent("x", 35, |_| crate::ui::empty());
+        assert!(a.keeps_island_up);
+        assert!(!a.not_busy().keeps_island_up);
+    }
 
     #[test]
     fn activity_highest_priority_wins() {

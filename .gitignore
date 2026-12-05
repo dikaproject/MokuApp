@@ -11,3 +11,5 @@ prototype/results/**/burst-*.png
 .claude/
 prototype/results/measurements.jsonl
 **/*-data/
+/dist-dev/
+.superpowers/

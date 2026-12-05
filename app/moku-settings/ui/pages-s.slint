@@ -10,7 +10,7 @@ import { PhoneSettings } from "pages-r.slint";
 import { LauncherSettings } from "pages-k.slint";
 import { OcrSettings } from "pages-l.slint";
 import { PluginSections } from "pages-c.slint";
-import { Page, Card, Setting, ToggleSetting, Segmented, SectionLabel, Field, Stepper, Btn } from "widgets.slint";
+import { Page, Card, Setting, ToggleSetting, Segmented, SectionLabel, Field, Stepper, Btn, Slide } from "widgets.slint";
 
 // One page per feature area: the switch for the feature on top, then everything that tunes it.
 // (The "Fitur" page is the overview of all the switches, with a link to each of these pages.)
@@ -181,9 +181,85 @@ export component IbadahPage inherits Page {
 
 // ---------------------------------------------------------------- Fokus & pengingat
 
+// Which corner of the screen the task card sits in: a little screen with a pad in each corner (the chosen one is
+// the accent). Order: top left, top right, bottom left, bottom right.
+component CornerPicker inherits Rectangle {
+    in property <int> index;
+    callback picked(int);
+    width: 104px;
+    height: 68px;
+    border-radius: Theme.radius-inner;
+    background: Theme.bg;
+    border-width: 1px;
+    border-color: Theme.line-strong;
+    for i in 4: Rectangle {
+        x: Math.mod(i, 2) == 0 ? 6px : root.width - self.width - 6px;
+        y: i < 2 ? 6px : root.height - self.height - 6px;
+        width: 30px;
+        height: 18px;
+        border-radius: 4px;
+        background: i == root.index ? Theme.accent : pad-ta.has-hover ? Theme.line-strong : Theme.control-hi;
+        animate background { duration: 100ms; }
+        pad-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.picked(i); }
+        }
+    }
+}
+
+// "Mode tugas": tasks with their time, and the small glass card that shows the one that runs.
+component TasksSettings inherits VerticalLayout {
+    spacing: 8px;
+    property <[string]> corner-names: ["kiri atas", "kanan atas", "kiri bawah", "kanan bawah"];
+
+    SectionLabel { text: "Mode tugas"; }
+    Card {
+        ToggleSetting {
+            first: true;
+            title: "Nyalakan Mode tugas";
+            subtitle: "Jalankan task dan catat waktunya. Kartu kaca kecil menempel di pojok layar dan menunjukkan task yang berjalan";
+            checked: Cfg.f.tasks-enabled;
+            toggled(v) => { Cfg.f.tasks-enabled = v; Cfg.commit(); }
+        }
+        ToggleSetting {
+            title: "Tampilkan kartu saat task jalan";
+            subtitle: "Kartu muncul sendiri waktu kamu memulai task dan hilang 10 detik setelah task terakhir berhenti. Mati: pil di island yang memberi tahu";
+            checked: Cfg.f.tasks-auto-show;
+            toggled(v) => { Cfg.f.tasks-auto-show = v; Cfg.commit(); }
+        }
+        Setting {
+            title: "Pojok kartu";
+            subtitle: "Sekarang di pojok " + root.corner-names[Math.clamp(Cfg.f.tasks-corner, 0, 3)] + ". Kartu juga bisa diseret ke pojok mana pun";
+            CornerPicker {
+                index: Cfg.f.tasks-corner;
+                picked(i) => { Cfg.f.tasks-corner = i; Cfg.commit(); }
+            }
+        }
+        Setting {
+            title: "Jeda otomatis setelah";
+            subtitle: Cfg.problems.tasks-idle-minutes != "" ? Cfg.problems.tasks-idle-minutes : "Menit tanpa keyboard dan mouse sebelum task yang berjalan berhenti sendiri (0 = mati)";
+            Stepper {
+                minimum: 0; maximum: 60; step: 1; suffix: " menit";
+                value: Cfg.f.tasks-idle-minutes;
+                edited(v) => { Cfg.f.tasks-idle-minutes = v; Cfg.commit(); }
+            }
+        }
+        Setting {
+            title: "Tombol pintas kartu";
+            subtitle: Cfg.problems.tasks-hotkey != "" ? Cfg.problems.tasks-hotkey : "Bawaan Ctrl+Alt+J. Tekan lagi untuk menyembunyikan kartu";
+            Field {
+                width: 200px;
+                text: Cfg.f.tasks-hotkey;
+                invalid: Cfg.problems.tasks-hotkey != "";
+                edited(t) => { Cfg.f.tasks-hotkey = t; Cfg.commit(); }
+            }
+        }
+    }
+}
+
 export component FokusPage inherits Page {
     title: "Fokus & pengingat";
-    subtitle: "Timer, mode fokus, dan pengingat kesehatan.";
+    subtitle: "Timer, mode fokus, mode tugas, dan pengingat kesehatan.";
 
     SectionLabel { text: "Timer & fokus"; }
     Card {
@@ -217,6 +293,8 @@ export component FokusPage inherits Page {
             toggled(v) => { Cfg.f.timer-hold = v; Cfg.commit(); }
         }
     }
+
+    TasksSettings { }
 
     SectionLabel { text: "Pengingat minum"; }
     Card {
@@ -338,6 +416,84 @@ component CornerRow inherits Setting {
     }
 }
 
+// A row of the Dock section while the Dock is off: greyed, and it takes the clicks, so nothing under it changes.
+component DockRow inherits Rectangle {
+    in property <bool> active: true;
+    opacity: root.active ? 1.0 : 0.45;
+    VerticalLayout { @children }
+    if !root.active: TouchArea { }
+}
+
+// "Dock": the glass dock at the bottom of the screen, and what to do with the Windows taskbar while it is there.
+component DockSettings inherits VerticalLayout {
+    spacing: 8px;
+
+    SectionLabel { text: "Dock"; }
+    Card {
+        ToggleSetting {
+            first: true;
+            title: "Tampilkan Dock di bawah layar";
+            subtitle: "Bar kaca ala Mac berisi aplikasi yang disematkan dan yang sedang berjalan. Jendela yang dimaksimalkan berhenti tepat di atasnya";
+            checked: Cfg.f.dock-enabled;
+            // Turning the Dock on also turns on "Sembunyikan taskbar Windows" (see Cfg.set-dock).
+            toggled(v) => { Cfg.set-dock(v); }
+        }
+        DockRow {
+            active: Cfg.f.dock-enabled;
+            ToggleSetting {
+                title: "Sembunyikan taskbar Windows";
+                subtitle: "Memakai auto-hide resmi Windows; taskbar muncul lagi saat kursor menyentuh tepi bawah, dan dikembalikan saat Dock dimatikan.";
+                checked: Cfg.f.dock-hide-taskbar;
+                toggled(v) => { Cfg.f.dock-hide-taskbar = v; Cfg.commit(); }
+            }
+        }
+        DockRow {
+            active: Cfg.f.dock-enabled;
+            Setting {
+                title: "Ukuran ikon Dock";
+                subtitle: "Ukuran dasar ikon, 32 sampai 80 px";
+                Slide {
+                    minimum: 32;
+                    maximum: 80;
+                    step: 2;
+                    value: Cfg.f.dock-icon-size;
+                    edited(v) => { Cfg.f.dock-icon-size = Math.round(v); Cfg.commit(); }
+                }
+                Text {
+                    text: Cfg.f.dock-icon-size + " px";
+                    font-size: Theme.fs-small;
+                    color: Theme.text2;
+                    width: 48px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        DockRow {
+            active: Cfg.f.dock-enabled;
+            Setting {
+                title: "Pembesaran ikon";
+                subtitle: "Ikon di bawah kursor membesar (0% = tidak membesar). Tidak berlaku saat animasi dikurangi atau mati";
+                Slide {
+                    minimum: 0;
+                    maximum: 100;
+                    step: 5;
+                    value: Cfg.f.dock-magnification;
+                    edited(v) => { Cfg.f.dock-magnification = Math.round(v); Cfg.commit(); }
+                }
+                Text {
+                    text: Cfg.f.dock-magnification + "%";
+                    font-size: Theme.fs-small;
+                    color: Theme.text2;
+                    width: 48px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
 component HotCornersSettings inherits VerticalLayout {
     spacing: 8px;
     SectionLabel { text: "Sudut layar"; }
@@ -381,7 +537,9 @@ component HotCornersSettings inherits VerticalLayout {
 
 export component SistemPage inherits Page {
     title: "Sistem";
-    subtitle: "Panel kontrol, monitor sistem, daya dan audio, unduhan, dan pil sistem.";
+    subtitle: "Dock, panel kontrol, monitor sistem, daya dan audio, unduhan, dan pil sistem.";
+
+    DockSettings { }
 
     SectionLabel { text: "Saklar"; }
     Card {

@@ -50,6 +50,7 @@ features = [
     "Win32_System_WinRT",
     "Win32_System_WinRT_Composition",
     "Win32_UI_Accessibility",
+    "Win32_UI_Controls",                 # MARGINS (DwmExtendFrameIntoClientArea, the task card)
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Input_Ime",                # text inputs: IME composition / candidate window
@@ -90,6 +91,7 @@ features = [
     "Win32_Networking_WinSock",
     "Win32_System_Performance",          # PDH (GPU utilisation)
     "Win32_System_SystemInformation",    # GlobalMemoryStatusEx, GetLocalTime
+    "Wdk_System_SystemServices",         # RtlGetVersion (the real Windows build, the task card)
     "Win32_System_ProcessStatus",        # process names
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_SystemServices",
@@ -114,4 +116,10 @@ features = [
     # --- v0.3 track R: Shelf converter (MediaTranscoder: audio / video -> MP3, M4A, MP4) --------
     "Media_Transcoding",
     "Media_MediaProperties",
+    # --- v0.5 launcher: file search through the Windows Search index (OLE DB, in the helper process only) ---
+    "Win32_System_Search",
+    # --- v0.5 tasks: lock / unlock of the Windows session closes and offers back the running task ---
+    "Win32_System_RemoteDesktop",        # WTSRegisterSessionNotification
+    # --- v0.5 tasks: the report's CSV uses the Windows list separator ----------------------------
+    "Win32_Globalization",               # GetLocaleInfoEx (LOCALE_SLIST)
 ]

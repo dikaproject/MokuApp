@@ -14,7 +14,7 @@ use windows::core::{GUID, HSTRING, Interface, PWSTR, w};
 
 use super::matcher::fold;
 use crate::helper::icon::{Com, shell_icon};
-use crate::helper::pack::{Icon, Kind, Rec};
+use crate::helper::pack::{ICON_PX, Icon, Kind, Rec};
 
 /// Program shortcut names that are noise in a launcher.
 pub fn is_noise(name: &str) -> bool {
@@ -86,14 +86,14 @@ pub fn build(store_apps: bool) -> Vec<Rec<Icon>> {
             continue;
         }
         let path = link.to_string_lossy().into_owned();
-        out.push(Rec { kind: Kind::Link, icon: shell_icon(&path), name, detail: target.map(|t| file_name(&t)).unwrap_or_default(), target: path });
+        out.push(Rec { kind: Kind::Link, icon: shell_icon(&path, ICON_PX), name, detail: target.map(|t| file_name(&t)).unwrap_or_default(), target: path });
     }
     if store_apps {
         for (name, aumid) in packaged_apps() {
             if is_noise(&name) || !seen.insert(fold(&name)) {
                 continue;
             }
-            out.push(Rec { kind: Kind::App, icon: shell_icon(&format!("shell:AppsFolder\\{aumid}")), name, detail: String::new(), target: aumid });
+            out.push(Rec { kind: Kind::App, icon: shell_icon(&format!("shell:AppsFolder\\{aumid}"), ICON_PX), name, detail: String::new(), target: aumid });
         }
     }
     out

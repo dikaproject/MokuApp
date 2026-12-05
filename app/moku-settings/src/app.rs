@@ -27,12 +27,15 @@ pub struct Env {
     pub moku_exe: PathBuf,
     /// The data folder ("Hapus semua data Moku", "Buka folder").
     pub data_dir: PathBuf,
+    /// Called when the window was closed and its edits saved: the real one makes sure the process
+    /// follows the window ([`crate::quit`]).
+    pub on_closed: fn(),
 }
 
 impl Env {
     /// The real locations (honouring `MOKU_DATA_DIR` and `MOKU_AUTOSTART_KEY`).
     pub fn real() -> Env {
-        Env { autostart_key: autostart::run_key(), moku_exe: autostart::moku_exe(), data_dir: moku_core::paths::data_dir() }
+        Env { autostart_key: autostart::run_key(), moku_exe: autostart::moku_exe(), data_dir: moku_core::paths::data_dir(), on_closed: crate::quit::on_window_closed }
     }
 }
 
@@ -184,13 +187,16 @@ pub fn wire(ui: &SettingsWindow, mut store: Store, config: &Config, env: Env, en
         }
     }));
 
-    // Closing the window saves anything still waiting for the debounce.
+    // Closing the window saves anything still waiting for the debounce, then makes sure the
+    // process follows the window (the event loop normally does that by itself, see `quit.rs`).
     ui.window().on_close_requested({
         let (ui, st) = (ui.as_weak(), st.clone());
         move || {
             if let Some(ui) = ui.upgrade() {
                 flush(&ui, &st, false);
             }
+            let closed = st.borrow().env.on_closed;
+            closed();
             slint::CloseRequestResponse::HideWindow
         }
     });
@@ -311,6 +317,12 @@ mod tests {
 
     thread_local! {
         static NOW: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+        /// How often the window's "closed" hook ran (the real one ends the process).
+        static CLOSED: Cell<u32> = const { Cell::new(0) };
+    }
+
+    fn count_closed() {
+        CLOSED.with(|c| c.set(c.get() + 1));
     }
 
     struct Headless(Rc<MinimalSoftwareWindow>);
@@ -358,7 +370,7 @@ mod tests {
             let key = format!(r"Software\MokuSettingsTest\Run-glue-{name}-{}", std::process::id());
             let (store, config, _) = Store::open(dir.join("config.toml"));
             let ui = SettingsWindow::new().unwrap();
-            let env = Env { autostart_key: key.clone(), moku_exe: PathBuf::from(r"C:\Test Apps\Moku\moku.exe"), data_dir: dir.clone() };
+            let env = Env { autostart_key: key.clone(), moku_exe: PathBuf::from(r"C:\Test Apps\Moku\moku.exe"), data_dir: dir.clone(), on_closed: count_closed };
             let st = wire(&ui, store, &config, env, entry_onboarding);
             crate::search::wire(&ui);
             Rig { ui, win, st, dir, key }
@@ -633,6 +645,21 @@ mod tests {
         let _ = &r.st;
     }
 
+    /// The process has to follow its window: the real hook ends it a moment later whether or not
+    /// the event loop returns (an installer that closed winit's helper window used to leave the
+    /// process running with nothing to show). The hook runs after the save, never before.
+    #[test]
+    fn glue_closing_the_window_hands_the_process_its_exit() {
+        let r = Rig::new("close-exit", None, false);
+        r.ui.show().unwrap();
+        assert_eq!(CLOSED.with(Cell::get), 0, "not before the window is closed");
+        r.edit(|f| f.control_enabled = false);
+        r.ui.window().dispatch_event(slint::platform::WindowEvent::CloseRequested);
+        assert_eq!(CLOSED.with(Cell::get), 1);
+        assert!(!r.disk().control.enabled, "saved first");
+        assert!(!r.ui.window().is_visible(), "and the window is hidden");
+    }
+
     #[test]
     fn glue_starts_from_the_loaded_config() {
         let mut c = Config::default();
@@ -714,6 +741,49 @@ mod tests {
         assert!(!c.island.hide_fullscreen);
         assert_eq!(c.island.style, moku_core::config::IslandStyle::Notch);
         assert_eq!(c.island.open_on, moku_core::config::OpenOn::Click);
+    }
+
+    /// The Dock section on Sistem: while the Dock is off its three rows are greyed and take the click; the switch turns
+    /// the Dock on and "Sembunyikan taskbar Windows" with it; the rows then answer.
+    #[test]
+    fn ui_dock_rows_are_dead_while_the_dock_is_off_and_the_switch_turns_the_taskbar_one_on() {
+        let mut seed = Config::default();
+        seed.dock.hide_taskbar = false; // the user unchecked it earlier
+        let r = Rig::new("dock-clicks", Some(&seed), false);
+        r.cfg().set_page(10);
+        r.open();
+        let (switch, hide, size, mag) = (180.0, 257.0, 325.0, 394.0); // rows of the Dock card (y), toggles at x = 932
+        let (track_l, track_r) = (704.0 + 8.0, 704.0 + 192.0 - 8.0); // thumb centres at both ends of the sliders
+        let dock = |r: &Rig| {
+            let f = r.cfg().get_f();
+            (f.dock_enabled, f.dock_hide_taskbar, f.dock_icon_size, f.dock_magnification)
+        };
+        assert_eq!(dock(&r), (false, false, 48, 60));
+
+        // Off: nothing below the switch changes (the same spots answer once it is on, below).
+        r.click(932.0, hide);
+        r.click(track_l, size);
+        r.click(track_r, mag);
+        assert_eq!(dock(&r), (false, false, 48, 60));
+
+        // The switch: on, and "Sembunyikan taskbar Windows" is on with it.
+        r.click(932.0, switch);
+        assert_eq!(dock(&r), (true, true, 48, 60));
+        r.click(932.0, hide);
+        assert_eq!(dock(&r), (true, false, 48, 60), "the rows answer now: the user may uncheck it");
+        r.click(track_l, size);
+        r.click(track_r, mag);
+        assert_eq!(dock(&r), (true, false, 32, 100));
+        r.click(track_r, size);
+        r.click(track_l, mag);
+        assert_eq!(dock(&r), (true, false, 80, 0));
+
+        // Off again: the choice about the taskbar is left as it was, and the file says all of it.
+        r.click(932.0, switch);
+        assert_eq!(dock(&r), (false, false, 80, 0));
+        advance(350);
+        let d = r.disk().dock;
+        assert_eq!((d.enabled, d.hide_taskbar, d.icon_size, d.magnification), (false, false, 80, 0));
     }
 
     #[test]

@@ -62,7 +62,7 @@ pub fn process_name(pid: u32) -> Option<String> {
 
 /// The first child window of `w` owned by another process than `host`: a UWP app lives in a
 /// child of the window `ApplicationFrameHost.exe` shows.
-fn foreign_child_pid(w: HWND, host: u32) -> Option<u32> {
+pub fn foreign_child_pid(w: HWND, host: u32) -> Option<u32> {
     struct Search {
         host: u32,
         found: u32,

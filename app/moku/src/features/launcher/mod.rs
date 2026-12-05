@@ -1,12 +1,18 @@
 //! Feature `launcher` (v0.2 track K): a hotkey (default Alt+Space) turns the island into a
 //! search field with up to 7 results — apps from the Start Menu and `shell:AppsFolder`, a
-//! calculator, `todo <text>`, `timer 10m`, `> <settings page>` and recent Shelf files.
+//! calculator, `todo <text>` / `tugas <text>` (adds a task; Ctrl+Enter adds and starts it; on its own it
+//! offers "Buka kartu tugas"), `timer 10m`, `> <settings page>` and recent Shelf files. Since v0.5
+//! it works like Spotlight: it also finds files and folders by name (below the apps) and converts
+//! units and currencies ("10 km ke mil", "100 usd ke idr").
 //!
 //! * `matcher.rs` — fuzzy / acronym scoring; `history.rs` — usage boost (`launcher.json`)
-//! * `calc.rs`, `command.rs` — what a query means (pure, tested)
+//! * `calc.rs`, `command.rs` — what a query means (pure, tested); `convert.rs` — units and
+//!   currencies (pure; the exchange rate comes from the Hari ini chip's service, never a new request)
 //! * `enumerate.rs` — Start Menu / `shell:AppsFolder` / icon extraction, which only ever runs in
 //!   the helper process (`moku.exe --launcher-index <file>`, see `crate::helper`)
 //! * `index.rs` — the island's side: reads the helper's cache file, launching
+//! * `files/` — file and folder search through the Windows Search index, in its own helper process
+//!   (`moku.exe --file-search`); the module doc there explains the choice and its trade-offs
 //!
 //! Memory: the island never loads the shell's heavy libraries for the index. When the launcher
 //! first opens it shows the previous cache file if there is one (else a "Mengindeks…" row) and
@@ -20,7 +26,9 @@
 
 pub(crate) mod calc;
 mod command;
+mod convert;
 mod enumerate;
+mod files;
 pub mod history;
 mod index;
 mod matcher;
@@ -33,7 +41,9 @@ use windows::Win32::UI::WindowsAndMessaging::WM_HOTKEY;
 
 use self::command::{Command, PAGES};
 use self::history::History;
-use self::index::{Apps, Entry, Target};
+use self::index::{Apps, Entry};
+// The dock starts links and packaged apps through the same `launch` (and its `safety::is_risky` rule).
+pub(crate) use self::index::{Launched, Target, launch};
 use self::matcher::{Prepared, fold, score};
 use crate::activity::{OSD_SECS, priority};
 use crate::app::{App, Redraw, TimerId, Ui};
@@ -60,12 +70,16 @@ const IDLE_RELEASE: Duration = Duration::from_secs(2 * 60);
 
 const GLYPH_APP: &str = "\u{ECAA}";
 const GLYPH_CALC: &str = "\u{E8EF}";
+const GLYPH_CONVERT: &str = icons::SYNC;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Act {
     Launch(Target),
     Copy(String),
+    /// Add this task (`todo` / `tugas`); Ctrl+Enter also starts it (Mode tugas on).
     Todo(String),
+    /// Show the task card (`tasks.open`: a card that is up stays up).
+    TaskCard,
     Timer(u64),
     /// Start the OCR region capture (`ocr.start`).
     Ocr,
@@ -116,11 +130,19 @@ struct Launcher {
     idle: Option<TimerId>,
     /// Hotkey string registered now (`None` = not registered).
     hotkey: Option<String>,
+    /// File and folder search (the Windows Search index, through its own helper process).
+    files: files::FileSearch,
 }
 
 /// The helper process's work (`moku.exe --launcher-index`): every launchable app with its icon.
 pub(crate) fn build_index(store_apps: bool) -> Vec<crate::helper::pack::Rec<crate::helper::pack::Icon>> {
     enumerate::build(store_apps)
+}
+
+/// The file-search helper's work (`moku.exe --file-search`): answer queries about files and folders from
+/// the Windows Search index until the island closes the pipe. The exit code.
+pub(crate) fn file_search_main() -> i32 {
+    files::helper_main()
 }
 
 pub fn register(r: &mut Registry) {
@@ -136,6 +158,12 @@ pub fn register(r: &mut Registry) {
 
 fn on_config(app: &mut App) {
     sync_hotkey(app, true);
+    if !app.config().launcher.files {
+        // Switched off: no rows, and no helper process.
+        files::wanted_changed(app, None);
+        files::release(app);
+        refresh_files(app);
+    }
 }
 
 /// The hotkey the launcher wants registered: only while it is enabled AND the hotkeys are not let go
@@ -257,6 +285,7 @@ fn open(app: &mut App) {
     }
     ensure_history(app);
     ensure_index(app);
+    files::opened(app);
     app.input_mut(INPUT).clear();
     search(app);
     app.open_sheet(SHEET, sheet);
@@ -280,6 +309,7 @@ fn close(app: &mut App, restore: bool) {
 /// After closing: forget the query, release memory after a while.
 fn ended(app: &mut App) {
     app.input_mut(INPUT).clear();
+    files::closed(app);
     let st = app.state_mut::<Launcher>();
     st.results.clear();
     st.sel = 0;
@@ -305,6 +335,7 @@ fn release(app: &mut App) {
     st.results = Vec::new();
     app.cancel_save("launcher");
     app.state_mut::<Launcher>().history = None;
+    files::release(app);
     log_info!("launcher: idle, released the index ({n} apps) and icons");
 }
 
@@ -469,6 +500,9 @@ fn english() -> bool {
 fn search(app: &mut App) {
     let t = Instant::now();
     let q = app.input(INPUT).text().to_string();
+    // The file search follows the text of the field (debounced, stale answers dropped).
+    let wanted = file_query(app, &q);
+    files::wanted_changed(app, wanted.as_deref());
     let items = build_items(app, &q);
     let n = app.state::<Launcher>().index.as_ref().map_or(0, |a| a.entries.len());
     let st = app.state_mut::<Launcher>();
@@ -519,6 +553,127 @@ fn file_item(path: &str) -> Item {
     Item { id: id.clone(), title: name, subtitle: subtitle.into(), hint: hint.into(), lead: Lead::Icon(id), act: Act::Launch(Target::File(path.to_string())) }
 }
 
+/// A file or folder the Windows Search index found: its name, and the folder it is in. Not
+/// recorded in the usage history (`id` is empty): no file name is written to `launcher.json`.
+fn found_item(h: &files::query::Hit) -> Item {
+    let parent = files::query::display_folder(files::query::parent_of(&h.path), 58);
+    // Programs and scripts are only shown in Explorer, never started (see `index::plan`).
+    let hint = if index::plan(&Target::File(h.path.clone())) == index::Plan::Reveal { tr("Tampilkan", "Show") } else { tr("Buka", "Open") };
+    let (subtitle, lead) = if h.folder {
+        (format!("Folder · {parent}"), Lead::Glyph(icons::FOLDER, color::YELLOW))
+    } else {
+        (parent, Lead::Icon(files::query::icon_key(&h.path)))
+    };
+    Item { id: String::new(), title: h.name.clone(), subtitle, hint: hint.into(), lead, act: Act::Launch(Target::File(h.path.clone())) }
+}
+
+/// The rows of a conversion query (`10 km ke mil`, `100 usd ke idr`, or its beginning). A currency
+/// uses the rate the Hari ini chip already holds: there is never a request of our own, and when no
+/// rate is known the row says so instead of guessing.
+fn convert_rows(app: &App, p: &convert::Parsed, comma: bool) -> Vec<Item> {
+    let g = &app.config().glance;
+    let known = super::glance::known_rate(app).filter(|(b, q, _)| *b == g.base && *q == g.quote).map(|(_, _, v)| v);
+    convert_items(p, &convert::Rates { on: g.rate, base: g.base.clone(), quote: g.quote.clone(), value: known }, comma)
+}
+
+/// [`convert_rows`] for given rates: what the user sees, without the app around it.
+fn convert_items(p: &convert::Parsed, rates: &convert::Rates, comma: bool) -> Vec<Item> {
+    use self::convert::{Outcome, Parsed, Side, Why};
+    let en = !comma;
+    let name = |s: &Side| convert::sym(s, en);
+    let kind = |s: &Side| match s {
+        Side::Unit(u) => tr_s(u.cat.label().0.into(), u.cat.label().1.into()),
+        Side::Money(_) => tr("mata uang", "currency").to_string(),
+    };
+    match p {
+        Parsed::NeedTarget { value, from } => {
+            let (v, f) = (convert::amount(*value, from, comma, true), name(from));
+            let ex = convert::examples(from, en).join(", ");
+            vec![info_item(tr_s(format!("Ubah {v} {f} ke …"), format!("Convert {v} {f} to …")), tr_s(format!("Ketik satuan tujuan, mis. {ex}"), format!("Type the unit to convert to, e.g. {ex}")), GLYPH_CONVERT, color::TEAL)]
+        }
+        Parsed::Mismatch { from, to } => vec![info_item(
+            tr("Satuan tidak cocok", "The units do not match").into(),
+            tr_s(format!("{} ({}) tidak bisa jadi {} ({})", name(from), kind(from), name(to), kind(to)), format!("{} ({}) cannot become {} ({})", name(from), kind(from), name(to), kind(to))),
+            GLYPH_CONVERT,
+            color::ORANGE,
+        )],
+        Parsed::Ready { value, from, to } => {
+            match convert::evaluate(*value, from, to, rates) {
+                Outcome::Value { number, rate } => {
+                    let shown = format!("{} {}", convert::amount(number, to, comma, true), name(to));
+                    let mut sub = format!("{} {} → {}", convert::amount(*value, from, comma, true), name(from), name(to));
+                    if let Some((b, q, r)) = rate {
+                        sub.push_str(&format!(" · 1 {b} = {} {q}", convert::plain(r, comma, true)));
+                    }
+                    if let Some(n) = convert::note(from, to) {
+                        sub.push_str(&format!(" · {}", tr(n.0, n.1)));
+                    }
+                    sub.push_str(&tr_s(" · Enter untuk menyalin".into(), " · Enter to copy".into()));
+                    // What is copied is the number alone, like the calculator: no unit, no grouping.
+                    vec![Item { id: String::new(), title: shown, subtitle: sub, hint: tr("Salin", "Copy").into(), lead: Lead::Glyph(GLYPH_CONVERT, color::TEAL), act: Act::Copy(convert::amount(number, to, comma, false)) }]
+                }
+                Outcome::Range => vec![info_item(tr("Hasilnya terlalu besar", "The result is too large").into(), String::new(), GLYPH_CONVERT, color::ORANGE)],
+                Outcome::NoRate(Why::Off) => vec![info_item(
+                    tr("Kurs belum aktif", "Exchange rates are off").into(),
+                    tr("Nyalakan Nilai tukar di Pengaturan › Hari ini", "Turn on Nilai tukar in Settings › Hari ini").into(),
+                    GLYPH_CONVERT,
+                    color::ORANGE,
+                )],
+                Outcome::NoRate(Why::Waiting { base, quote }) => vec![info_item(
+                    tr_s(format!("Kurs {base}/{quote} belum diterima"), format!("No {base}/{quote} rate yet")),
+                    tr("Moku menunggu kurs, coba lagi sebentar lagi", "Moku is waiting for the rate, try again in a moment").into(),
+                    GLYPH_CONVERT,
+                    color::ORANGE,
+                )],
+                Outcome::NoRate(Why::OtherPair { base, quote }) => vec![info_item(
+                    tr_s(format!("Kurs {} → {} tidak diketahui", name(from), name(to)), format!("No rate for {} → {}", name(from), name(to))),
+                    tr_s(format!("Moku hanya punya kurs {base}/{quote} (ubah di Pengaturan › Hari ini)"), format!("Moku only has the {base}/{quote} rate (change it in Settings › Hari ini)")),
+                    GLYPH_CONVERT,
+                    color::ORANGE,
+                )],
+            }
+        }
+    }
+}
+
+/// What the query means; `ocr` with OCR switched off is no command: it is searched like any word
+/// (no row that does nothing).
+fn command_for(app: &App, q: &str) -> Command {
+    match command::parse(q) {
+        Command::Ocr if !app.config().ocr.enabled => Command::Search(q.trim().to_string()),
+        c => c,
+    }
+}
+
+/// The text to look for in files and folders: the query when it is a plain search and the file
+/// search is on (not for sums, `todo`, `timer`, `>` pages, `?` questions or conversions).
+fn file_query(app: &App, q: &str) -> Option<String> {
+    if !app.config().launcher.files {
+        return None;
+    }
+    match command_for(app, q) {
+        Command::Search(s) => Some(s),
+        _ => None,
+    }
+}
+
+/// New file rows (or a failed search) are in: rebuild the rows and keep the selection on the same
+/// row (the file rows come after the apps, so the row under the user's cursor does not move).
+fn refresh_files(app: &mut App) {
+    if !app.state::<Launcher>().open {
+        return;
+    }
+    let q = app.input(INPUT).text().to_string();
+    let items = build_items(app, &q);
+    let st = app.state_mut::<Launcher>();
+    let keep = st.results.get(st.sel).map(|i| (i.id.clone(), i.title.clone(), i.subtitle.clone()));
+    let sel = keep.and_then(|(id, title, subtitle)| items.iter().position(|i| i.id == id && i.title == title && i.subtitle == subtitle)).unwrap_or(st.sel);
+    st.sel = sel.min(items.len().saturating_sub(1));
+    st.results = items;
+    want_icons(app);
+    app.request_redraw(Redraw::All);
+}
+
 /// The rows for an empty query. Apps and pages the user picked before come first; Shelf files
 /// only after them and never as the first row, so Enter on an empty query can not open a file
 /// (without any pick, the hint row heads the list and Enter does nothing).
@@ -532,6 +687,54 @@ fn empty_rows(picks: Vec<Item>, files: Vec<Item>, placeholder: Vec<Item>) -> Vec
 
 fn info_item(title: String, subtitle: String, glyph: &'static str, c: Rgba) -> Item {
     Item { id: String::new(), title, subtitle, hint: String::new(), lead: Lead::Glyph(glyph, c), act: Act::None }
+}
+
+/// The rows of `todo <text>` / `tugas <text>`. Without text: "Buka kartu tugas" first (Mode tugas on), then the
+/// hint. With text: the row that adds it. The list is the tasks feature's, so the add works whenever the island
+/// runs, Hari ini off included; with Mode tugas off it is the 0.4 to-do (the words keep their `@` and `~`).
+fn todo_rows(cfg: &moku_core::Config, t: &str) -> Vec<Item> {
+    let extract = cfg.tasks.enabled;
+    if t.is_empty() {
+        let mut out = vec![];
+        if extract {
+            out.push(Item {
+                id: String::new(),
+                title: tr("Buka kartu tugas", "Open the task card").into(),
+                subtitle: tr("Task yang berjalan dan daftar hari ini", "The running task and today's list").into(),
+                hint: tr("Buka", "Open").into(),
+                lead: Lead::Glyph(icons::STOPWATCH, color::BLUE),
+                act: Act::TaskCard,
+            });
+        }
+        out.push(info_item(tr("Tambah to-do", "Add a to-do").into(), tr("Ketik: todo beli kopi", "Type: todo buy coffee").into(), icons::CHECK, color::GREEN));
+        return out;
+    }
+    // The title as `tasks::add` will store it (the same reading of the words), and a time in them ("rapat jam 3") is
+    // a reminder. Words with no name left (`@Studio_Rana ~3j`) store nothing: the pill says so on Enter.
+    let (shown, when) = super::today::preview_add(t, extract);
+    let subtitle = match when {
+        Some(when) => tr_s(format!("To-do · pengingat {when}"), format!("To-do · reminder {when}")),
+        None => tr("Hari ini · To-do", "Today · To-do").to_string(),
+    };
+    let title = if shown.is_empty() { tr("Tambah to-do", "Add to-do").to_string() } else { tr_s(format!("Tambah to-do: {shown}"), format!("Add to-do: {shown}")) };
+    vec![Item {
+        id: String::new(),
+        title,
+        subtitle,
+        hint: tr("Tambah", "Add").into(),
+        lead: Lead::Glyph(icons::CHECK, color::GREEN),
+        act: Act::Todo(t.to_string()),
+    }]
+}
+
+/// What Ctrl+Enter does on this row, for the footer: show a file in its folder; add a task and start it (only
+/// while Mode tugas is on, else there is nothing to start and it is plain Enter).
+fn ctrl_hint(act: &Act, tracking: bool) -> Option<&'static str> {
+    match act {
+        Act::Launch(Target::File(_)) => Some("folder"),
+        Act::Todo(_) if tracking => Some(tr("mulai", "start")),
+        _ => None,
+    }
 }
 
 fn build_items(app: &App, q: &str) -> Vec<Item> {
@@ -550,11 +753,7 @@ fn build_items(app: &App, q: &str) -> Vec<Item> {
         }
     };
     let comma = !english();
-    // `ocr` with OCR switched off is no command: it is searched like any word (no row that does nothing).
-    let command = match command::parse(q) {
-        Command::Ocr if !app.config().ocr.enabled => Command::Search(q.trim().to_string()),
-        c => c,
-    };
+    let command = command_for(app, q);
     match command {
         Command::Empty => {
             let mut picks: Vec<Item> = vec![];
@@ -569,7 +768,8 @@ fn build_items(app: &App, q: &str) -> Vec<Item> {
             if st.index.is_none() {
                 placeholder.push(loading());
             }
-            placeholder.push(info_item(tr("Ketik untuk mencari aplikasi", "Type to search apps").into(), tr("atau 12*3, todo …, timer 10m, > island", "or 12*3, todo …, timer 10m, > island").into(), icons::SEARCH, color::FILL3));
+            let what = if app.config().launcher.files { tr("Ketik untuk mencari aplikasi dan file", "Type to search apps and files") } else { tr("Ketik untuk mencari aplikasi", "Type to search apps") };
+            placeholder.push(info_item(what.into(), tr("atau 12*3, 10 km ke mil, todo …, timer 10m, > island", "or 12*3, 10 km to mi, todo …, timer 10m, > island").into(), icons::SEARCH, color::FILL3));
             empty_rows(picks, shelf.iter().map(|f| file_item(f)).collect(), placeholder)
         }
         Command::Search(s) => {
@@ -595,10 +795,24 @@ fn build_items(app: &App, q: &str) -> Vec<Item> {
                 }
             }
             scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
-            let mut out: Vec<Item> = scored.into_iter().take(MAX_RESULTS).map(|(_, i)| i).collect();
+            let apps: Vec<Item> = scored.into_iter().take(MAX_RESULTS).map(|(_, i)| i).collect();
+            // Files and folders from the Windows Search index come below the apps (a Shelf file that the
+            // index also found is shown once).
+            let file_search = app.config().launcher.files;
+            let taken: HashSet<String> = apps
+                .iter()
+                .filter_map(|i| match &i.act {
+                    Act::Launch(Target::File(p)) => Some(p.to_lowercase()),
+                    _ => None,
+                })
+                .collect();
+            let found: Vec<Item> = if file_search { files::rows_for(&st.files, &s).into_iter().filter(|h| !taken.contains(&h.path.to_lowercase())).map(found_item).collect() } else { vec![] };
+            let mut out = files::query::compose(apps, found, MAX_RESULTS);
             if out.is_empty() {
                 out.push(if st.index.is_none() {
                     loading()
+                } else if file_search && files::searching(&st.files, &s) {
+                    info_item(tr("Mencari file…", "Searching files…").into(), tr("Windows Search", "Windows Search").into(), icons::SEARCH, color::FILL3)
                 } else {
                     info_item(tr("Tidak ada hasil", "No results").into(), tr("Coba nama lain, atau 12*3, todo …, timer 10m", "Try another name, or 12*3, todo …, timer 10m").into(), icons::SEARCH, color::FILL3)
                 });
@@ -617,6 +831,7 @@ fn build_items(app: &App, q: &str) -> Vec<Item> {
                 act: Act::Copy(plain),
             }]
         }
+        Command::Convert(p) => convert_rows(app, &p, comma),
         Command::Calc(Err(e)) => {
             let why = match e {
                 calc::CalcError::DivByZero => tr("Tidak bisa dibagi nol", "Cannot divide by zero"),
@@ -625,22 +840,7 @@ fn build_items(app: &App, q: &str) -> Vec<Item> {
             };
             vec![info_item(why.into(), q.trim().to_string(), GLYPH_CALC, color::ORANGE)]
         }
-        Command::Todo(t) if t.is_empty() => vec![info_item(tr("Tambah to-do", "Add a to-do").into(), tr("Ketik: todo beli kopi", "Type: todo buy coffee").into(), icons::CHECK, color::GREEN)],
-        Command::Todo(t) => {
-            // The same words as the Hari ini field: a time in them ("rapat jam 3") is a reminder.
-            let (shown, subtitle) = match super::today::preview(&t) {
-                Some((title, when)) => (title, tr_s(format!("To-do · pengingat {when}"), format!("To-do · reminder {when}"))),
-                None => (t.clone(), tr("Hari ini · To-do", "Today · To-do").to_string()),
-            };
-            vec![Item {
-                id: String::new(),
-                title: tr_s(format!("Tambah to-do: {shown}"), format!("Add to-do: {shown}")),
-                subtitle,
-                hint: tr("Tambah", "Add").into(),
-                lead: Lead::Glyph(icons::CHECK, color::GREEN),
-                act: if app.config().today.enabled { Act::Todo(t) } else { Act::None },
-            }]
-        }
+        Command::Todo(t) => todo_rows(app.config(), &t),
         Command::Timer(Some(secs)) => vec![Item {
             id: String::new(),
             title: tr_s(format!("Mulai timer {}", super::timer::fmt_clock(secs)), format!("Start a {} timer", super::timer::fmt_clock(secs))),
@@ -726,6 +926,11 @@ fn on_key(app: &mut App, k: KeyPress) {
     let n = app.state::<Launcher>().results.len();
     match k.key {
         Key::Escape => close(app, true),
+        // Ctrl+Enter on a file or folder: show it in its folder (Explorer with it selected).
+        Key::Enter if k.ctrl && !k.alt => {
+            let i = app.state::<Launcher>().sel;
+            reveal(app, i);
+        }
         Key::Enter => {
             let i = app.state::<Launcher>().sel;
             run(app, i);
@@ -763,6 +968,62 @@ fn move_sel(app: &mut App, d: isize, n: usize) {
     app.request_redraw(Redraw::All);
 }
 
+/// Run `work` (starting something: it blocks) on a worker thread, then give that process the
+/// foreground and close the sheet. Start it FIRST: only then is its process id known, and only
+/// that process may be allowed to take the foreground (never "any process"). We still hold the
+/// foreground now; the sheet closes, and the foreground goes back to where it was, right after.
+fn start_with(app: &mut App, work: impl FnOnce() -> index::Launched + Send + 'static) {
+    app.state_mut::<Launcher>().launching = true;
+    let spawned = std::thread::Builder::new().name("launcher-run".into()).spawn(move || {
+        let r = work();
+        if !r.ok {
+            log_warn!("launcher: could not open the selected item");
+        }
+        Ui::post(move |app| {
+            if let Some(pid) = r.pid {
+                app.allow_foreground_for(pid);
+            }
+            app.state_mut::<Launcher>().launching = false;
+            if app.state::<Launcher>().open {
+                close(app, true);
+            }
+        });
+    });
+    if let Err(e) = spawned {
+        log_warn!("launcher: {e}");
+        app.state_mut::<Launcher>().launching = false;
+        close(app, true);
+    }
+}
+
+/// Ctrl+Enter: show the row's file or folder in Explorer; add the row's task and start it. For any other row it
+/// is plain Enter.
+fn reveal(app: &mut App, i: usize) {
+    let Some(item) = app.state::<Launcher>().results.get(i).cloned() else { return };
+    match item.act {
+        Act::Launch(Target::File(path)) => start_with(app, move || files::reveal(&path)),
+        Act::Todo(s) => add_todo(app, &s, super::tasks::tracking(app)),
+        _ => run(app, i),
+    }
+}
+
+/// Add the task (the tasks feature reads its words) and close the launcher; `start` also starts it. A refusal
+/// (list full, no name left) is the pill's message. The launcher closes before the task starts, so the card
+/// that shows itself for it never meets the launcher's keyboard.
+fn add_todo(app: &mut App, words: &str, start: bool) {
+    let added = super::tasks::add(app, words);
+    close(app, true);
+    let msg = match added {
+        Ok(id) if start => {
+            app.dispatch_action(&format!("tasks.start:{id}"), ActionKind::Click);
+            tr("To-do ditambahkan dan dimulai", "To-do added and started").to_string()
+        }
+        Ok(_) => tr("To-do ditambahkan", "To-do added").to_string(),
+        Err(e) => e.text().to_string(),
+    };
+    app.alert("launcher.done", priority::OSD, OSD_SECS, move |_| pill([icon(icons::CHECK).color(color::GREEN), text(msg.clone()).semibold()]));
+}
+
 fn run(app: &mut App, i: usize) {
     let Some(item) = app.state::<Launcher>().results.get(i).cloned() else { return };
     if item.act == Act::None {
@@ -777,46 +1038,19 @@ fn run(app: &mut App, i: usize) {
         save_history(app);
     }
     match item.act {
-        Act::Launch(target) => {
-            // Start it FIRST: only then is its process id known, and only that process may be
-            // allowed to take the foreground (never "any process"). We still hold the foreground
-            // now; the sheet closes, and the foreground goes back to where it was, right after.
-            app.state_mut::<Launcher>().launching = true;
-            let spawned = std::thread::Builder::new().name("launcher-run".into()).spawn(move || {
-                let r = index::launch(&target);
-                if !r.ok {
-                    log_warn!("launcher: could not open the selected item");
-                }
-                Ui::post(move |app| {
-                    if let Some(pid) = r.pid {
-                        app.allow_foreground_for(pid);
-                    }
-                    app.state_mut::<Launcher>().launching = false;
-                    if app.state::<Launcher>().open {
-                        close(app, true);
-                    }
-                });
-            });
-            if let Err(e) = spawned {
-                log_warn!("launcher: {e}");
-                app.state_mut::<Launcher>().launching = false;
-                close(app, true);
-            }
-        }
+        Act::Launch(target) => start_with(app, move || index::launch(&target)),
         Act::Copy(s) => {
             let ok = app.set_clipboard_text(&s);
             close(app, true);
             let msg = if ok { tr_s(format!("Disalin · {s}"), format!("Copied · {s}")) } else { tr("Papan klip sedang dipakai", "The clipboard is busy").into() };
             app.alert("launcher.done", priority::OSD, OSD_SECS, move |_| pill([icon(icons::COPY).color(color::ORANGE), text(msg.clone()).semibold()]));
         }
-        Act::Todo(s) => {
-            let r = super::today::add(app, &s);
+        Act::Todo(s) => add_todo(app, &s, false),
+        // The card takes no keyboard: the foreground goes back first, then the card is shown (never hidden: a card
+        // that is up already stays).
+        Act::TaskCard => {
             close(app, true);
-            let msg = match r {
-                Ok(()) => tr("To-do ditambahkan", "To-do added").to_string(),
-                Err(e) => e.to_string(),
-            };
-            app.alert("launcher.done", priority::OSD, OSD_SECS, move |_| pill([icon(icons::CHECK).color(color::GREEN), text(msg.clone()).semibold()]));
+            app.dispatch_action("tasks.open", ActionKind::Click);
         }
         Act::Timer(secs) => {
             close(app, true);
@@ -870,7 +1104,8 @@ fn lead(app: &App, l: &Lead) -> Node {
     match l {
         Lead::Icon(id) => match app.state::<Launcher>().icons.get(id) {
             Some(img) => stack([image(img, 4.0).size(24.0, 24.0)]).size(30.0, 30.0),
-            None => tile(GLYPH_APP, color::FILL2).size(30.0, 30.0),
+            // Until the icon is loaded: an app tile for apps, a page for files.
+            None => tile(if id.starts_with("lnk:") || id.starts_with("app:") { GLYPH_APP } else { icons::DOCUMENT }, color::FILL2).size(30.0, 30.0),
         },
         Lead::Glyph(g, c) => tile(g, *c).size(30.0, 30.0),
     }
@@ -886,7 +1121,7 @@ fn sheet(app: &App) -> Node {
     let st = app.state::<Launcher>();
     let field = row([
         icon(icons::SEARCH).font_size(16.0).color(color::TEXT2),
-        text_input(INPUT, app.input(INPUT)).placeholder(tr("Cari aplikasi, hitung, todo, timer…", "Search apps, calculate, todo, timer…")).font_size(15.0).accent(app.base_accent()).grow(1.0),
+        text_input(INPUT, app.input(INPUT)).placeholder(if app.config().launcher.files { tr("Cari aplikasi dan file, hitung, konversi, todo…", "Search apps and files, calculate, convert, todo…") } else { tr("Cari aplikasi, hitung, konversi, todo, timer…", "Search apps, calculate, convert, todo, timer…") }).font_size(15.0).accent(app.base_accent()).grow(1.0),
         keycap("Esc", false),
     ])
     .gap(12.0)
@@ -925,7 +1160,9 @@ fn sheet(app: &App) -> Node {
         }
         children.push(r);
     }
-    children.push(footer(st.results.len().checked_sub(MAX_RESULTS).filter(|more| *more > 0).map(|_| (start, st.results.len()))));
+    let tracking = super::tasks::tracking(app);
+    let ctrl = st.results.get(st.sel).and_then(|i| ctrl_hint(&i.act, tracking));
+    children.push(footer(st.results.len().checked_sub(MAX_RESULTS).filter(|more| *more > 0).map(|_| (start, st.results.len())), ctrl));
     col(children).gap(4.0).fill_w()
 }
 
@@ -937,14 +1174,19 @@ fn hide_info_row(it: &Item, composing: bool) -> bool {
 
 /// The keys of the launcher as key-cap chips with a readable label each (not one 46 % line).
 /// `more` = (first visible row, all rows) when the list is longer than the sheet shows ("1–7 dari 12").
-fn footer(more: Option<(usize, usize)>) -> Node {
+/// `ctrl`: what Ctrl+Enter does on the selected row (`ctrl_hint`: show a file in its folder, add a task and start
+/// it); it takes the place of the Esc hint, which the search field already carries.
+fn footer(more: Option<(usize, usize)>, ctrl: Option<&str>) -> Node {
     let hint = |key: &str, what: &str| row([keycap(key.to_string(), false), text(what.to_string()).font_size(11.5).secondary()]).gap(6.0);
-    let mut kids = vec![
-        hint("↑↓", tr("pilih", "select")),
-        hint("Enter", tr("jalankan", "run")),
-        hint("Alt+1–7", tr("langsung", "direct")),
-        hint("Esc", tr("tutup", "close")),
-    ];
+    let mut kids = vec![hint("↑↓", tr("pilih", "select")), hint("Enter", tr("jalankan", "run"))];
+    if let Some(what) = ctrl {
+        // Short on purpose: with the "1–7 dari 12" counter the line has to fit 594 DIP.
+        kids.push(hint("Ctrl+Enter", what));
+    }
+    kids.push(hint("Alt+1–7", tr("langsung", "direct")));
+    if ctrl.is_none() {
+        kids.push(hint("Esc", tr("tutup", "close")));
+    }
     if let Some((start, all)) = more {
         kids.push(spacer());
         kids.push(caption(tr_s(format!("{}–{} dari {all}", start + 1, (start + MAX_RESULTS).min(all)), format!("{}–{} of {all}", start + 1, (start + MAX_RESULTS).min(all)))));
@@ -1052,5 +1294,205 @@ mod tests {
         // Picking VS Code for "vis" once makes it the first result for "vis".
         h.record("lnk:Visual Studio Code", "vis", 0);
         assert_eq!(rank(&h, "vis")[0], "Visual Studio Code");
+    }
+
+    // ---- files found in the Windows Search index ---------------------------------------------
+
+    fn found(path: &str, folder: bool) -> files::query::Hit {
+        files::query::Hit { path: path.into(), name: path.rsplit('\\').next().unwrap().into(), folder, modified: 0, order: 0 }
+    }
+
+    #[test]
+    fn a_found_file_shows_its_name_and_folder_and_is_never_written_to_the_history() {
+        let it = found_item(&found(r"C:\Users\Dika\Documents\Laporan Keuangan.xlsx", false));
+        assert_eq!((it.title.as_str(), it.subtitle.as_str(), it.hint.as_str()), ("Laporan Keuangan.xlsx", r"C:\Users\Dika\Documents", "Buka"));
+        assert_eq!(it.act, Act::Launch(Target::File(r"C:\Users\Dika\Documents\Laporan Keuangan.xlsx".into())), "Enter opens it, Ctrl+Enter shows it in its folder");
+        assert_eq!(it.lead, Lead::Icon("ext:.xlsx".into()), "the icon of its type");
+        assert!(it.id.is_empty(), "no id: `run` records only items with an id, so no file name lands in launcher.json");
+    }
+
+    #[test]
+    fn a_found_folder_has_a_folder_tile_and_says_so() {
+        let it = found_item(&found(r"D:\Projects\2026", true));
+        assert_eq!((it.title.as_str(), it.subtitle.as_str()), ("2026", r"Folder · D:\Projects"));
+        assert!(matches!(it.lead, Lead::Glyph(g, _) if g == icons::FOLDER));
+        assert_eq!(it.hint, "Buka");
+    }
+
+    #[test]
+    fn a_program_that_the_index_finds_is_shown_in_explorer_not_started() {
+        for p in [r"C:\Tools\setup.exe", r"C:\a\run.ps1", r"C:\a\x.lnk", r"C:\a\x.msi"] {
+            let it = found_item(&found(p, false));
+            assert_eq!(it.hint, "Tampilkan", "{p}");
+            // The action is still `Launch`: `index::launch` itself reveals what `index::plan` says is risky.
+            assert_eq!(index::plan(&Target::File(p.into())), index::Plan::Reveal);
+        }
+        assert_eq!(found_item(&found(r"C:\a\report.pdf", false)).hint, "Buka");
+    }
+
+    #[test]
+    fn a_very_long_folder_does_not_push_the_name_off_the_row() {
+        let it = found_item(&found(r"C:\Users\Dika\OneDrive - Some Company Ltd\Documents\Projects\2026\Quarterly\Reports\Final\x.pdf", false));
+        assert!(it.subtitle.chars().count() <= 58, "{}", it.subtitle);
+        assert!(it.subtitle.starts_with(r"C:\…\") && it.subtitle.ends_with("Final"), "{}", it.subtitle);
+    }
+
+    // ---- conversion rows -------------------------------------------------------------------
+
+    fn rows(q: &str, rates: &convert::Rates) -> Vec<Item> {
+        match command::parse(q) {
+            Command::Convert(p) => convert_items(&p, rates, true),
+            other => panic!("{q:?} is not a conversion: {other:?}"),
+        }
+    }
+
+    fn no_rates() -> convert::Rates {
+        convert::Rates { on: false, base: "USD".into(), quote: "IDR".into(), value: None }
+    }
+
+    #[test]
+    fn a_conversion_row_shows_the_result_and_enter_copies_the_number() {
+        let r = rows("10 km ke mil", &no_rates());
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].title, "6,213712 mil");
+        assert_eq!(r[0].subtitle, "10 km → mil · Enter untuk menyalin");
+        assert_eq!((r[0].hint.as_str(), r[0].act.clone()), ("Salin", Act::Copy("6,213712".into())), "the number alone, like the calculator");
+        let r = rows("1,5 jam ke menit", &no_rates());
+        assert_eq!((r[0].title.as_str(), r[0].subtitle.as_str()), ("90 menit", "1,5 jam → menit · Enter untuk menyalin"));
+        assert_eq!(rows("30 c ke f", &no_rates())[0].title, "86 °F");
+        // Big results are grouped on screen and not in what is copied.
+        let big = rows("1000000 m ke mm", &no_rates());
+        assert_eq!(big[0].title, "1.000.000.000 mm");
+        assert_eq!(big[0].act, Act::Copy("1000000000".into()));
+    }
+
+    #[test]
+    fn a_conversion_row_names_the_assumption_it_made() {
+        assert!(rows("1 gb ke mb", &no_rates())[0].subtitle.contains("1 KB = 1024 B"));
+        assert!(rows("1 tahun ke hari", &no_rates())[0].subtitle.contains("365,25 hari"));
+        assert!(!rows("1 km ke m", &no_rates())[0].subtitle.contains("="), "nothing to explain for kilometers");
+    }
+
+    #[test]
+    fn a_currency_row_uses_the_rate_moku_already_has_and_shows_it() {
+        let have = convert::Rates { on: true, base: "USD".into(), quote: "IDR".into(), value: Some(18_229.0) };
+        let r = rows("100 usd ke idr", &have);
+        assert_eq!(r[0].title, "1.822.900 IDR");
+        assert_eq!(r[0].subtitle, "100 USD → IDR · 1 USD = 18.229 IDR · Enter untuk menyalin");
+        assert_eq!(r[0].act, Act::Copy("1822900".into()));
+        assert_eq!(rows("1822900 idr ke usd", &have)[0].title, "100 USD");
+    }
+
+    #[test]
+    fn without_a_rate_the_row_says_so_and_does_nothing() {
+        for (rates, title) in [
+            (no_rates(), "Kurs belum aktif"),
+            (convert::Rates { on: true, base: "USD".into(), quote: "IDR".into(), value: None }, "Kurs USD/IDR belum diterima"),
+        ] {
+            let r = rows("100 usd ke idr", &rates);
+            assert_eq!(r.len(), 1);
+            assert_eq!(r[0].title, title);
+            assert_eq!(r[0].act, Act::None, "Enter on it does nothing: no number was made up");
+        }
+        let have = convert::Rates { on: true, base: "USD".into(), quote: "IDR".into(), value: Some(18_229.0) };
+        let other = rows("100 eur ke usd", &have);
+        assert_eq!(other[0].title, "Kurs EUR → USD tidak diketahui");
+        assert!(other[0].subtitle.contains("USD/IDR"), "it says which rate it does have: {}", other[0].subtitle);
+        assert_eq!(other[0].act, Act::None);
+    }
+
+    #[test]
+    fn a_half_typed_or_wrong_conversion_gets_a_hint_not_a_search() {
+        let hint = rows("10 km ke", &no_rates());
+        assert_eq!(hint[0].title, "Ubah 10 km ke …");
+        assert!(hint[0].subtitle.contains("mm, cm, m"), "{}", hint[0].subtitle);
+        assert_eq!(hint[0].act, Act::None);
+        let wrong = rows("10 km ke kg", &no_rates());
+        assert_eq!((wrong[0].title.as_str(), wrong[0].subtitle.as_str()), ("Satuan tidak cocok", "km (panjang) tidak bisa jadi kg (massa)"));
+        assert_eq!(wrong[0].act, Act::None);
+        assert_eq!(rows(&format!("{} pb ke bit", "9".repeat(300)), &no_rates())[0].title, "Hasilnya terlalu besar");
+    }
+
+    // ---- todo / tugas (Mode tugas) ---------------------------------------------------------------
+
+    fn config(tasks: bool, today: bool) -> moku_core::Config {
+        let mut c = moku_core::Config::default();
+        c.tasks.enabled = tasks;
+        c.today.enabled = today;
+        c
+    }
+
+    #[test]
+    fn empty_todo_offers_open_card() {
+        for q in ["todo", "tugas", "TODO  ", "Tugas\t"] {
+            let Command::Todo(t) = command::parse(q) else { panic!("{q:?} is not a todo") };
+            let r = todo_rows(&config(true, true), &t);
+            assert_eq!(r.len(), 2, "{q:?}: the card row and the hint");
+            assert_eq!((r[0].title.as_str(), r[0].hint.as_str()), ("Buka kartu tugas", "Buka"), "{q:?}: the first row, so Enter opens the card");
+            assert_eq!(r[0].act, Act::TaskCard);
+            assert_eq!((r[1].title.as_str(), r[1].act.clone()), ("Tambah to-do", Act::None), "{q:?}: the hint stays, it does nothing");
+        }
+        // Hari ini off changes nothing: the card belongs to Mode tugas.
+        assert_eq!(todo_rows(&config(true, false), "")[0].act, Act::TaskCard);
+        // Mode tugas off: no card to open, the hint alone as before.
+        let off = todo_rows(&config(false, true), "");
+        assert_eq!(off.len(), 1);
+        assert_eq!((off[0].title.as_str(), off[0].act.clone()), ("Tambah to-do", Act::None));
+    }
+
+    #[test]
+    fn todo_works_with_today_off() {
+        let words = "Revisi landing page @Kopi_Senja ~2j";
+        for (tasks, today) in [(true, true), (true, false), (false, true), (false, false)] {
+            let r = todo_rows(&config(tasks, today), words);
+            assert_eq!(r.len(), 1, "tasks {tasks} today {today}");
+            assert_eq!(r[0].act, Act::Todo(words.into()), "tasks {tasks} today {today}: the add works whenever the island runs");
+            assert_eq!(r[0].hint, "Tambah");
+        }
+        // With a time in the words the row shows the title as it will be stored: the client and the estimate leave
+        // it only with Mode tugas on (with it off the list is the 0.4 to-do, which keeps them in the title).
+        let timed = "Revisi landing page @Kopi_Senja ~2j jam 15.30";
+        assert_eq!(todo_rows(&config(true, false), timed)[0].title, "Tambah to-do: Revisi landing page");
+        assert_eq!(todo_rows(&config(false, false), timed)[0].title, "Tambah to-do: Revisi landing page @Kopi_Senja ~2j");
+    }
+
+    #[test]
+    fn the_row_shows_the_title_the_task_will_be_stored_with() {
+        // The client and the estimate leave the title with or without a time in the words (Mode tugas on) ...
+        let no_time = "Revisi landing page @Kopi_Senja ~2j";
+        let r = todo_rows(&config(true, true), no_time);
+        assert_eq!(r[0].title, "Tambah to-do: Revisi landing page");
+        assert_eq!(r[0].subtitle, "Hari ini · To-do", "no time: no reminder in the subtitle");
+        assert_eq!(r[0].act, Act::Todo(no_time.into()), "the add itself still gets the words as typed");
+        // ... and stay in it with Mode tugas off (the 0.4 to-do).
+        assert_eq!(todo_rows(&config(false, true), no_time)[0].title, "Tambah to-do: Revisi landing page @Kopi_Senja ~2j");
+
+        // Exactly what `tasks::add` stores, whatever the words: the same reading, spaces and all.
+        for words in [no_time, "Revisi   logo @Studio_Rana", "Kirim invoice ~90m", "@Studio_Rana Balas email ~1,5j", "rapat jam 15.30 @Kopi_Senja ~1j", "beli kopi", "a @b ~2j @c ~3j"] {
+            for tasks_on in [true, false] {
+                let now = crate::features::tasks::now_local();
+                let e = if tasks_on { crate::features::tasks::entry::parse(words, now) } else { crate::features::tasks::entry::parse_due_only(words, now) };
+                let mut list = vec![];
+                crate::features::tasks::store::add(&mut list, 0, &e, 1_000).unwrap();
+                let shown = todo_rows(&config(tasks_on, true), words)[0].title.clone();
+                assert_eq!(shown, format!("Tambah to-do: {}", list[0].text), "{words:?}, Mode tugas {tasks_on}");
+            }
+        }
+
+        // Words that leave no name: nothing is stored (the pill will say so), and the row does not end in a bare colon.
+        let nameless = todo_rows(&config(true, true), "@Studio_Rana ~3j");
+        assert_eq!(nameless[0].title, "Tambah to-do");
+        assert_eq!(nameless[0].act, Act::Todo("@Studio_Rana ~3j".into()));
+    }
+
+    #[test]
+    fn ctrl_enter_on_a_todo_adds_and_starts_it() {
+        let todo = Act::Todo("Revisi logo".into());
+        assert_eq!(ctrl_hint(&todo, true), Some("mulai"), "the footer says what Ctrl+Enter does");
+        assert_eq!(ctrl_hint(&todo, false), None, "nothing starts with Mode tugas off: Ctrl+Enter is Enter");
+        assert_eq!(ctrl_hint(&Act::Launch(Target::File(r"C:\a\b.pdf".into())), true), Some("folder"));
+        for act in [Act::TaskCard, Act::Timer(60), Act::Ocr, Act::None] {
+            assert_eq!(ctrl_hint(&act, true), None, "{act:?}");
+        }
     }
 }

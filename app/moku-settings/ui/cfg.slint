@@ -46,4 +46,14 @@ export global Cfg {
     callback open-doc();
     callback finish-onboarding();
     callback start-onboarding();
+
+    // The Dock switch (its page and its tile on "Semua fitur"): turning it on also turns on "Sembunyikan
+    // taskbar Windows" (it can be unchecked afterwards); turning it off leaves that choice as it was.
+    public function set-dock(on: bool) {
+        root.f.dock-enabled = on;
+        if (on) {
+            root.f.dock-hide-taskbar = true;
+        }
+        root.commit();
+    }
 }

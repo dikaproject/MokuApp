@@ -96,6 +96,28 @@ mod tests {
         assert!(find("x").len() <= MAX_HITS);
     }
 
+    /// The Dock section (Sistem) and the Mode tugas section (Fokus & pengingat) are found by what a person would type.
+    #[test]
+    fn search_index_finds_dock() {
+        let on = |query: &str, title: &str, page: i32| {
+            let hits = find(query);
+            assert!(hits.iter().any(|h| h.title == title && h.page == page), "`{query}` should find `{title}` on page {page}: {hits:?}");
+        };
+        // "dock": the section and its switch, on Sistem.
+        let hits = find("dock");
+        assert!(!hits.is_empty() && hits[0].page == 10, "{hits:?}");
+        on("dock", "Dock", 10);
+        on("dock", "Tampilkan Dock di bawah layar", 10);
+        // "taskbar": the checkbox that hides it, and the sliders are found by their own names.
+        on("taskbar", "Sembunyikan taskbar Windows", 10);
+        on("sembunyikan taskbar", "Sembunyikan taskbar Windows", 10);
+        on("ikon", "Ukuran ikon Dock", 10);
+        on("pembesaran", "Pembesaran ikon", 10);
+        // "tugas": Mode tugas, on Fokus & pengingat.
+        on("tugas", "Mode tugas", 8);
+        on("tugas", "Nyalakan Mode tugas", 8);
+    }
+
     /// The index is generated: a title that was renamed or removed in the pages must not stay searchable.
     #[test]
     fn every_title_is_still_in_the_pages() {

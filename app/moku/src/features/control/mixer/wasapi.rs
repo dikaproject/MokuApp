@@ -7,6 +7,8 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use windows::Win32::Foundation::{CloseHandle, S_OK};
 use windows::Win32::Media::Audio::{AudioSessionStateExpired, AudioSessionStateActive, IAudioSessionControl, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eConsole, eRender};
@@ -17,13 +19,24 @@ use windows::core::{Interface, PCWSTR, PWSTR};
 
 use super::model::{RawSession, process_key};
 use super::service::Backend;
+use crate::helper::asked::Asked;
 use crate::ui::Image;
 
 pub struct Wasapi {
     en: IMMDeviceEnumerator,
     /// Executable path (lower case) to the name shown for it.
     names: HashMap<String, String>,
+    /// Executable path (lower case) to its icon; `None` = the shell has none. Dropped with the
+    /// backend (the icons are memory), unlike what [`ledger`] knows.
     icons: HashMap<String, Option<Image>>,
+}
+
+/// What was learned about asking the helper for icons. Outlives the backend: letting go of Core
+/// Audio (the Kontrol tab was hidden for a while) must not make the next visit ask again about
+/// executables the shell has no icon for, or about a helper that keeps failing. A few strings.
+fn ledger() -> MutexGuard<'static, Asked> {
+    static LEDGER: LazyLock<Mutex<Asked>> = LazyLock::new(|| Mutex::new(Asked::default()));
+    LEDGER.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Wasapi {
@@ -58,21 +71,26 @@ impl Wasapi {
         self.names.entry(exe.to_lowercase()).or_insert_with(|| file_description(exe).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| stem(exe))).clone()
     }
 
-    /// Ask the helper for the icons of every executable not asked for yet, in one go (one
-    /// process for the whole refresh). An app the shell has no icon for, or a failed helper,
-    /// is remembered as "no icon": it is not asked for again.
+    /// Ask the helper for the icons of every executable this backend does not hold yet, in one
+    /// go (one process for the whole refresh), as far as [`Asked`] allows: an executable the shell
+    /// has no icon for is "no icon" for good (also after Core Audio was let go of and opened again,
+    /// which empties `icons` but not the ledger), a failed helper holds all asking back for a
+    /// while (30 s, doubling), and two runs are at least 10 s apart. What is held back is simply
+    /// not in `icons` yet: the next refresh looks again, and asks nothing until it may.
     fn fetch_icons(&mut self, exes: &[&str]) {
-        let mut missing: Vec<String> = vec![];
-        for e in exes {
-            let key = e.to_lowercase();
-            if !self.icons.contains_key(&key) && !missing.contains(&key) {
-                missing.push(key);
-            }
-        }
-        if missing.is_empty() {
+        let wanted: Vec<String> = exes.iter().map(|e| e.to_lowercase()).filter(|k| !self.icons.contains_key(k)).collect();
+        if wanted.is_empty() {
             return;
         }
-        let set = crate::helper::run_icons(&missing, std::time::Duration::from_secs(15));
+        let plan = ledger().plan(&wanted, Instant::now());
+        for key in plan.missing {
+            self.icons.insert(key, None);
+        }
+        if plan.ask.is_empty() {
+            return;
+        }
+        let started = Instant::now();
+        let set = crate::helper::run_icons(&plan.ask, std::time::Duration::from_secs(15));
         let mut got: HashMap<String, Image> = HashMap::new();
         if let Some(set) = &set {
             for (path, r) in &set.items {
@@ -81,7 +99,17 @@ impl Wasapi {
                 }
             }
         }
-        for key in missing {
+        let found: Vec<String> = got.keys().cloned().collect();
+        ledger().record(&plan.ask, set.as_ref().map(|_| found.as_slice()), started);
+        // One line per run (they are few by construction), so "how often does it start a helper?"
+        // can be answered from the log instead of from a process monitor.
+        let ms = started.elapsed().as_millis();
+        if set.is_none() {
+            log_warn!("mixer: the icon helper failed for {} app(s) after {ms} ms; not asked again for a while", plan.ask.len());
+            return; // these stay unknown and are asked for again once the hold is over
+        }
+        log_info!("mixer: the icon helper found {} of {} icons in {ms} ms", found.len(), plan.ask.len());
+        for key in plan.ask {
             let img = got.remove(&key);
             self.icons.insert(key, img);
         }

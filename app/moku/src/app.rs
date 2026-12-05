@@ -275,6 +275,9 @@ pub const SHEET_BODY_MAX_H: f32 = PANEL_BODY_MAX_H + 52.0;
 /// The text input that has the keyboard (`App::focus_input`).
 struct Focus {
     id: String,
+    /// The window that holds the keyboard: the island's hit window, or a feature's own
+    /// ([`App::focus_input_in`]). `None`: no window was asked (`--state`, a debug click).
+    hwnd: Option<HWND>,
     /// Foreground window before we took it (0 = none), given back on `blur_input`.
     prev: isize,
     /// The island window really is the foreground window (activation may fail without a
@@ -330,6 +333,8 @@ pub struct App {
     on_config: Vec<AppFn>,
     on_start: Vec<AppFn>,
     on_exit: Vec<AppFn>,
+    /// Called after every flush that drew the island (`Registry::on_flush`).
+    on_flush: Vec<AppFn>,
     shut_down: bool,
     last_click: Option<(String, Instant)>,
     on_event: Vec<EventFn>,
@@ -405,6 +410,7 @@ impl App {
             on_config: reg.config,
             on_start: reg.start,
             on_exit: reg.exit,
+            on_flush: reg.flush,
             shut_down: false,
             last_click: None,
             on_event: reg.events,
@@ -885,6 +891,20 @@ impl App {
     /// got the foreground (it may not without a foreground right; then a click on the island
     /// activates it). Call [`App::blur_input`] when done.
     pub fn focus_input(&mut self, id: &str) -> bool {
+        let hit = self.shell.hit;
+        self.focus_input_in(id, hit)
+    }
+
+    /// [`App::focus_input`] for a window of a feature's own (the task card): `hwnd` is a window of this
+    /// process that is `WS_EX_NOACTIVATE` until now and whose window procedure hands its messages to
+    /// `shell::keyboard::on_message`. It is activated now and gets the keys; `blur_input` gives the
+    /// foreground back. Call it for a real click of the user only. `None` takes no window: the caret is
+    /// drawn and a debug `type` / `key` reaches the input, nothing else.
+    pub fn focus_input_in(&mut self, id: &str, hwnd: Option<HWND>) -> bool {
+        // Another window held the keyboard: it gives it back before this one takes it.
+        if self.focus.as_ref().is_some_and(|f| f.hwnd != hwnd) {
+            self.blur_input();
+        }
         if let Some(f) = self.focus.as_mut() {
             if f.id != id {
                 let old = std::mem::replace(&mut f.id, id.to_string());
@@ -893,12 +913,12 @@ impl App {
                     e.set_composition("", 0);
                 }
             }
-        } else if let Some(hit) = self.shell.hit {
+        } else if let Some(hit) = hwnd {
             let (prev, window) = shell::keyboard::take(hit);
-            self.focus = Some(Focus { id: id.to_string(), prev, window });
+            self.focus = Some(Focus { id: id.to_string(), hwnd, prev, window });
         } else {
             // --state / --demo: no input window; draw the caret anyway.
-            self.focus = Some(Focus { id: id.to_string(), prev: 0, window: false });
+            self.focus = Some(Focus { id: id.to_string(), hwnd: None, prev: 0, window: false });
         }
         self.input_mut(id).focused = true;
         self.ime_caret = None;
@@ -911,7 +931,7 @@ impl App {
     pub fn blur_input(&mut self) {
         let Some(f) = self.focus.take() else { return };
         self.unfocus(&f.id);
-        if let Some(hit) = self.shell.hit {
+        if let Some(hit) = f.hwnd {
             shell::keyboard::release(hit, f.prev);
         }
     }
@@ -948,7 +968,7 @@ impl App {
     pub(crate) fn on_input_key(&mut self, k: KeyPress) {
         let Some(id) = self.focused_input().map(str::to_string) else { return };
         if k.key == Key::Char('v') && k.ctrl && !k.alt {
-            let text = self.shell.hit.and_then(shell::keyboard::clipboard_text);
+            let text = self.focus.as_ref().and_then(|f| f.hwnd).or(self.shell.hit).and_then(shell::keyboard::clipboard_text);
             if let Some(t) = text
                 && self.input_mut(&id).paste(&t)
             {
@@ -995,7 +1015,7 @@ impl App {
     pub(crate) fn on_input_focus_lost(&mut self) {
         let Some(f) = self.focus.take() else { return };
         self.unfocus(&f.id);
-        if let Some(hit) = self.shell.hit {
+        if let Some(hit) = f.hwnd {
             shell::keyboard::release(hit, 0);
         }
         self.dispatch_action(&f.id, ActionKind::Blur);
@@ -1005,7 +1025,8 @@ impl App {
     /// a focus loss (also when activating the island had failed). The island becoming the
     /// foreground (a click on it) completes a failed activation.
     pub(crate) fn check_input_foreground(&mut self) {
-        let (Some(hit), Some(f)) = (self.shell.hit, self.focus.as_mut()) else { return };
+        let Some(f) = self.focus.as_mut() else { return };
+        let Some(hit) = f.hwnd else { return };
         let fg = shell::keyboard::foreground();
         if fg == hit.0 as isize {
             f.window = true;
@@ -1028,7 +1049,8 @@ impl App {
     // Internals
     // =========================================================================================
 
-    fn emit(&mut self, e: AppEvent) {
+    /// Tell every feature about `e` now (the events a feature raises itself, like `AppEvent::Focus`).
+    pub(crate) fn emit(&mut self, e: AppEvent) {
         for f in self.on_event.clone() {
             f(self, &e);
         }
@@ -1312,6 +1334,11 @@ impl App {
         if self.shell.hidden() {
             return;
         }
+        // Windows of the features that draw next to the island (the task card) catch up with what changed.
+        for i in 0..self.on_flush.len() {
+            let f = self.on_flush[i];
+            f(self);
+        }
         let started = Instant::now();
         if self.activities.expire(Instant::now()) {
             self.arm_expiry();
@@ -1385,7 +1412,7 @@ impl App {
             log_error!("present failed: {e:?}");
         }
         self.shell.place_hit(&self.scene.hit_shape());
-        if self.focus.is_some()
+        if self.focus.as_ref().is_some_and(|f| f.hwnd.is_some() && f.hwnd == self.shell.hit)
             && caret.is_some()
             && caret != self.ime_caret
             && let (Some(hit), Some(r)) = (self.shell.hit, caret)
@@ -1862,6 +1889,12 @@ impl App {
         self.activities.top().map_or(0, |e| e.priority)
     }
 
+    /// The priority the auto-hide modes ask about: the highest of the activities that keep the island up
+    /// (`Activity::not_busy` ones, like the task pill, do not count).
+    pub fn busy_priority(&self) -> u8 {
+        crate::activity::busy_priority(self.activities.iter().map(|e| (e.priority, e.data.keeps_island_up)))
+    }
+
     pub(crate) fn on_window_message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) {
         let handlers: Vec<MessageFn> = self.messages.iter().filter(|(m, _)| *m == msg).map(|(_, f)| *f).collect();
         for f in handlers {
@@ -2015,7 +2048,7 @@ impl App {
 
     fn debug_state(&self) -> serde_json::Value {
         let hs = self.scene.hit_shape();
-        serde_json::json!({
+        let mut state = serde_json::json!({
             "version": moku_core::VERSION,
             "mode": format!("{:?}", self.mode).to_lowercase(),
             "tab": self.current_tab(),
@@ -2060,7 +2093,10 @@ impl App {
                 })
             }),
             "flush_ms": self.flush_ms,
-        })
+        });
+        // Added apart: one `json!` this big runs into the macro's recursion limit.
+        state["tasks"] = crate::features::tasks::debug_json(self);
+        state
     }
 }
 

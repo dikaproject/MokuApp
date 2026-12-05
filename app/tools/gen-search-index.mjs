@@ -11,9 +11,9 @@ const out = path.join(ui, "..", "src", "search_index.rs");
 // component -> sidebar page (the order of SECTIONS in main.rs)
 const PAGE = {
   UmumPage: 0, IslandPage: 1, PlacementSettings: 1, MonitorSettings: 1, TampilanPage: 2, PintasanPage: 3,
-  MusikPage: 5, HariIniPage: 6, PSettings: 6, JCalendar: 6, IbadahPage: 7, IbadahSettings: 7, FokusPage: 8,
+  MusikPage: 5, HariIniPage: 6, PSettings: 6, JCalendar: 6, IbadahPage: 7, IbadahSettings: 7, FokusPage: 8, TasksSettings: 8,
   AlatPage: 9, LauncherSettings: 9, OcrSettings: 9, PhoneSettings: 9,
-  SistemPage: 10, PowerSettings: 10, HotCornersSettings: 10, JDownloads: 10, NotifikasiPage: 11, MirrorSection: 11,
+  SistemPage: 10, DockSettings: 10, PowerSettings: 10, HotCornersSettings: 10, JDownloads: 10, NotifikasiPage: 11, MirrorSection: 11,
   AgenPage: 12, PluginSections: 12, ClaudeSection: 12, AgentsSection: 12,
   AiPage: 13, MemoriPage: 14, PrivasiPage: 15, TentangPage: 16, UpdateSection: 16,
 };

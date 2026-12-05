@@ -345,7 +345,7 @@ fn open_folder(app: &mut App) {
     });
 }
 
-fn select_in_explorer(path: &str) -> bool {
+pub(crate) fn select_in_explorer(path: &str) -> bool {
     unsafe {
         let mut pidl = std::ptr::null_mut();
         if SHParseDisplayName(&HSTRING::from(path), None::<&windows::Win32::System::Com::IBindCtx>, &mut pidl, 0, None).is_err() || pidl.is_null() {

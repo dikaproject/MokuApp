@@ -48,6 +48,17 @@ export struct Form {
     capture-copy: bool,
     shelf-enabled: bool,
     monitor-enabled: bool,
+    // Mode tugas (the task card)
+    tasks-enabled: bool,
+    tasks-auto-show: bool,
+    tasks-corner: int,              // 0 kiri atas, 1 kanan atas, 2 kiri bawah, 3 kanan bawah
+    tasks-idle-minutes: int,        // 0..60, 0 = mati
+    tasks-hotkey: string,
+    // Dock (the glass dock at the bottom of the screen)
+    dock-enabled: bool,
+    dock-icon-size: int,            // 32..80 px
+    dock-magnification: int,        // 0..100 %, 0 = off
+    dock-hide-taskbar: bool,
     // system pills
     system-battery: bool,
     system-caps-lock: bool,
@@ -77,6 +88,8 @@ export struct Problems {
     hotkey-toggle: string,
     hotkey-quit: string,
     quicklook-hotkey: string,
+    tasks-hotkey: string,
+    tasks-idle-minutes: string,
     accent: string,
     prayer-lat: string,
     prayer-lon: string,

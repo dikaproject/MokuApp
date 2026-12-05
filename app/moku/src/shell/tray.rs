@@ -1,4 +1,4 @@
-//! Notification-area icon and menu: Pengaturan · Jeda/Lanjutkan · Keluar.
+//! Notification-area icon and menu: Pengaturan · Tugas · Dock · Jeda/Lanjutkan · Keluar.
 //! Re-added when Explorer restarts (`TaskbarCreated` broadcast).
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -34,6 +34,8 @@ pub fn taskbar_created() -> u32 {
 const CMD_SETTINGS: u32 = 1;
 const CMD_PAUSE: u32 = 2;
 const CMD_QUIT: u32 = 3;
+const CMD_TASKS: u32 = 4;
+const CMD_DOCK: u32 = 5;
 
 pub struct Tray {
     hwnd: HWND,
@@ -108,16 +110,24 @@ pub fn on_message(hwnd: HWND, msg: u32, _wp: WPARAM, lp: LPARAM) -> Option<LRESU
 pub fn show_menu(owner: HWND, paused: bool) {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
-        let items = [
-            (CMD_SETTINGS, i18n::pair(i18n::SETTINGS)),
-            (CMD_PAUSE, if paused { tr(i18n::RESUME.0, i18n::RESUME.1) } else { tr(i18n::PAUSE.0, i18n::PAUSE.1) }),
-            (CMD_QUIT, i18n::pair(i18n::QUIT)),
-        ];
+        // "Tugas" shows or hides the task card; only while "Mode tugas" is on.
+        let (tasks, dock) = with_app(|a| (a.config().tasks.enabled, a.config().dock.enabled)).unwrap_or((false, false));
+        let mut items = vec![(CMD_SETTINGS, i18n::pair(i18n::SETTINGS))];
+        if tasks {
+            items.push((CMD_TASKS, tr("Tugas", "Tasks")));
+        }
+        // "Dock" is a switch: it carries a check mark while the dock is on, and it is always there (it is how
+        // the dock is turned on without the settings).
+        items.push((CMD_DOCK, tr("Dock", "Dock")));
+        items.push((CMD_PAUSE, if paused { tr(i18n::RESUME.0, i18n::RESUME.1) } else { tr(i18n::PAUSE.0, i18n::PAUSE.1) }));
+        items.push((CMD_QUIT, i18n::pair(i18n::QUIT)));
+        let last = items.len() - 1;
         for (i, (id, label)) in items.iter().enumerate() {
-            if i == 2 {
+            if i == last {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             }
-            let _ = AppendMenuW(menu, MF_STRING, *id as usize, &HSTRING::from(*label));
+            let flags = if *id == CMD_DOCK && dock { MF_STRING | MF_CHECKED } else { MF_STRING };
+            let _ = AppendMenuW(menu, flags, *id as usize, &HSTRING::from(*label));
         }
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
@@ -128,6 +138,18 @@ pub fn show_menu(owner: HWND, paused: bool) {
         let _ = DestroyMenu(menu);
         match cmd {
             CMD_SETTINGS => super::launch_settings(),
+            CMD_TASKS => {
+                with_app(|a| a.dispatch_action("tasks.toggle", crate::registry::ActionKind::Click));
+            }
+            CMD_DOCK => {
+                // Set `[dock] enabled` to what the check mark was not and save it: the island picks the change up
+                // like one made in the settings (the dock starts or stops, the taskbar follows `hide_taskbar`).
+                with_app(|a| {
+                    if let Err(e) = a.update_config(|c| c.dock.enabled = !dock) {
+                        log_warn!("tray: cannot save the Dock switch: {e}");
+                    }
+                });
+            }
             CMD_PAUSE => {
                 with_app(|a| a.set_paused(!paused));
             }

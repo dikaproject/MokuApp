@@ -53,7 +53,15 @@ pub struct Deleted {
 /// folders ...) except `config.toml`, the microphone repair note and the data-folder marker.
 /// Anything else in the folder is not Moku's and stays. A missing folder is fine.
 pub fn delete_data_in(dir: &Path) -> io::Result<Deleted> {
+    delete_data_with(dir, &moku_core::taskbar::System)
+}
+
+/// [`delete_data_in`] with the taskbar passed in (tests use a fake one). If Moku Dock's taskbar auto-hide is
+/// still on (the island crashed, or is not running: a running island puts it back itself when told), the
+/// taskbar goes back FIRST, from the record in `dir` that the wipe is about to delete.
+pub fn delete_data_with(dir: &Path, taskbar: &impl moku_core::taskbar::Taskbar) -> io::Result<Deleted> {
     check_safe(dir)?;
+    moku_core::taskbar::restore(taskbar, &dir.join(moku_core::taskbar::FILE_NAME));
     let w = moku_core::paths::wipe_known_entries(dir, &[KEEP, KEEP_MUTE_FLAG, moku_core::paths::DATA_MARKER])?;
     Ok(Deleted { removed: w.removed, failed: w.failed })
 }
@@ -96,6 +104,50 @@ mod tests {
         // Running it again (nothing to delete) and on a missing folder is fine.
         assert_eq!(delete_data_in(&d).unwrap(), Deleted::default());
         assert_eq!(delete_data_in(&d.join("missing")).unwrap(), Deleted::default());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A taskbar that is a number, and remembers whether the record was still on disk when it was changed.
+    struct FakeTaskbar {
+        state: std::cell::Cell<u32>,
+        record: std::path::PathBuf,
+        record_there_at_apply: std::cell::Cell<Option<bool>>,
+    }
+
+    impl moku_core::taskbar::Taskbar for FakeTaskbar {
+        fn current(&self) -> u32 {
+            self.state.get()
+        }
+
+        fn apply(&self, state: u32) -> bool {
+            self.record_there_at_apply.set(Some(self.record.is_file()));
+            self.state.set(state);
+            true
+        }
+    }
+
+    /// "Hapus semua data" while Moku Dock's taskbar auto-hide is still on (the island crashed, or is not
+    /// running): the taskbar goes back first, from the record the wipe is about to delete.
+    #[test]
+    fn delete_data_puts_a_hidden_taskbar_back_before_it_wipes_the_record() {
+        let d = temp_dir("taskbar");
+        let rec = d.join(moku_core::taskbar::FILE_NAME);
+        std::fs::write(&rec, r#"{"changed":true,"previous_state":0}"#).unwrap();
+        std::fs::write(d.join("todo.json"), "[]").unwrap();
+        let tb = FakeTaskbar { state: std::cell::Cell::new(moku_core::taskbar::ABS_AUTOHIDE), record: rec.clone(), record_there_at_apply: std::cell::Cell::new(None) };
+        let r = delete_data_with(&d, &tb).unwrap();
+        assert_eq!(tb.state.get(), 0, "the taskbar is back as it was");
+        assert_eq!(tb.record_there_at_apply.get(), Some(true), "while the record was still there");
+        assert_eq!(r, Deleted { removed: 2, failed: 0 }, "and then the record went with the rest");
+        assert!(!rec.exists() && !d.join("todo.json").exists());
+        // No record, or one that says Moku changed nothing: whatever the taskbar is, it stays.
+        std::fs::write(&rec, r#"{"changed":false,"previous_state":0}"#).unwrap();
+        let tb = FakeTaskbar { state: std::cell::Cell::new(moku_core::taskbar::ABS_AUTOHIDE), record: rec.clone(), record_there_at_apply: std::cell::Cell::new(None) };
+        delete_data_with(&d, &tb).unwrap();
+        delete_data_with(&d, &tb).unwrap();
+        assert_eq!((tb.state.get(), tb.record_there_at_apply.get()), (moku_core::taskbar::ABS_AUTOHIDE, None));
+        // A folder that is refused is not read at all.
+        assert!(delete_data_with(Path::new(r"C:\"), &tb).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 

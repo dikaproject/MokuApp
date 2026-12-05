@@ -19,6 +19,7 @@ pub struct Values {
     pub hotkey: String,
     pub store_apps: bool,
     pub shelf_files: bool,
+    pub files: bool,
 }
 
 /// Why `hotkey` cannot be used (Indonesian), or `None`.
@@ -34,6 +35,7 @@ pub fn apply(v: &Values, cfg: &mut Config) {
     cfg.launcher.enabled = v.enabled;
     cfg.launcher.store_apps = v.store_apps;
     cfg.launcher.shelf_files = v.shelf_files;
+    cfg.launcher.files = v.files;
     if problem(&v.hotkey, cfg).is_none() {
         cfg.launcher.hotkey = v.hotkey.trim().to_string();
     }
@@ -41,7 +43,7 @@ pub fn apply(v: &Values, cfg: &mut Config) {
 
 fn read(ui: &SettingsWindow) -> Values {
     let g = ui.global::<LauncherCfg>();
-    Values { enabled: g.get_enabled(), hotkey: g.get_hotkey().to_string(), store_apps: g.get_store_apps(), shelf_files: g.get_shelf_files() }
+    Values { enabled: g.get_enabled(), hotkey: g.get_hotkey().to_string(), store_apps: g.get_store_apps(), shelf_files: g.get_shelf_files(), files: g.get_files() }
 }
 
 /// Fill the page from `config` and save its edits.
@@ -52,6 +54,7 @@ pub fn wire(ui: &SettingsWindow, config: &Config) {
     g.set_hotkey(l.hotkey.clone().into());
     g.set_store_apps(l.store_apps);
     g.set_shelf_files(l.shelf_files);
+    g.set_files(l.files);
     let timer = Rc::new(slint::Timer::default());
     let last = Rc::new(RefCell::new(config.clone()));
     let weak = ui.as_weak();
@@ -83,9 +86,20 @@ mod tests {
         assert!(problem("Space", &c).is_some());
         assert!(problem("Alt+M", &c).is_some(), "the island's own toggle");
         let mut c2 = c.clone();
-        apply(&Values { enabled: false, hotkey: "Alt+Nope".into(), store_apps: false, shelf_files: true }, &mut c2);
+        apply(&Values { enabled: false, hotkey: "Alt+Nope".into(), store_apps: false, shelf_files: true, files: true }, &mut c2);
         assert_eq!((c2.launcher.enabled, c2.launcher.hotkey.as_str(), c2.launcher.store_apps), (false, "Alt+Space", false));
-        apply(&Values { enabled: true, hotkey: " Ctrl+Alt+K ".into(), store_apps: true, shelf_files: false }, &mut c2);
+        apply(&Values { enabled: true, hotkey: " Ctrl+Alt+K ".into(), store_apps: true, shelf_files: false, files: true }, &mut c2);
         assert_eq!((c2.launcher.hotkey.as_str(), c2.launcher.shelf_files), ("Ctrl+Alt+K", false));
+    }
+
+    #[test]
+    fn the_file_search_switch_is_saved_on_its_own() {
+        let mut c = Config::default();
+        assert!(c.launcher.files);
+        let page = |files: bool| Values { enabled: true, hotkey: "Alt+Space".into(), store_apps: true, shelf_files: true, files };
+        apply(&page(false), &mut c);
+        assert!(!c.launcher.files && c.launcher.shelf_files && c.launcher.store_apps, "only the switch that was turned changes");
+        apply(&page(true), &mut c);
+        assert!(c.launcher.files);
     }
 }

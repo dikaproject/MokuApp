@@ -10,6 +10,7 @@ pub mod calendar;
 pub mod capture;
 pub mod clipboard;
 pub mod control;
+pub mod dock;
 pub mod downloads;
 pub mod earbuds;
 pub mod glance;
@@ -32,6 +33,7 @@ pub mod ramadan;
 pub mod reminders;
 pub mod shelf;
 pub mod system;
+pub mod tasks;
 pub mod timer;
 pub mod today;
 pub mod update;
@@ -58,6 +60,7 @@ pub fn register_all(r: &mut Registry) {
     prayer::register(r);
     adzan::register(r);
     ramadan::register(r);
+    tasks::register(r);
     today::register(r);
     bmkg::register(r);
     glance::register(r);
@@ -78,6 +81,7 @@ pub fn register_all(r: &mut Registry) {
     launcher::register(r);
     quicklook::register(r);
     placement::register(r);
+    dock::register(r);
 }
 
 /// Core registrations: the pipe server, the config watcher, the "HP" tab placeholder.

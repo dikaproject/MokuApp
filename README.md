@@ -22,7 +22,19 @@ The screenshots use sample data only. The design mockups are in [`pratinjau/`](p
 - **Panel tabs:** media, Hari ini (date, Hijri date, holidays, agenda, weather and air quality, to-dos
   with due times), Kontrol (tiles, sliders, per-app volume mixer), Shelf (files, with a converter),
   timers, clipboard history with smart actions, screen OCR, notifications.
-- **Launcher** (`Alt+Space`): apps, calculator, `todo …`, `timer 10m`, settings pages, Shelf files.
+- **Launcher** (`Alt+Space`): apps, files and folders (from the Windows Search index), calculator,
+  unit and currency conversion (`10 km ke mil`), `todo …`, `timer 10m`, settings pages, Shelf files.
+- **Mode tugas:** the to-do list is also a task list with a clock. Press ▶ on a task and its time is counted; a small
+  glass card pinned to a screen corner (`Ctrl+Alt+J`) shows the task that runs. Add one as
+  `Revisi landing page @Klien ~2j jam 4` (client, estimate, due time). The running task pauses by itself when you walk
+  away (and asks "Potong N m?" when you are back), "Fokus 25 m" links it to the focus timer, and the report adds the
+  hours up per client for a week or a month, with a CSV export for your invoice. The time is kept on your PC
+  (`worklog.jsonl`, `worklog-run.json`); nothing goes over the network.
+- **Moku Dock** (off by default): a glass dock at the bottom of the screen with your pinned apps and the running ones,
+  icons that grow under the pointer and bounce while an app starts, a right-click menu, drag to reorder and a Start
+  button. Maximised windows stop above it. It can hide the Windows taskbar with Windows' own auto-hide switch, and Moku
+  always puts that back (dock off, quit, data reset, uninstall). Its pins are in `dock.json`, its taskbar note in
+  `dock-taskbar.json`.
 - **Tanya AI** (`Ctrl+Alt+A`): translate, summarise, explain or fix selected text with any
   OpenAI-compatible provider (OpenAI, OpenRouter, Groq, Gemini, DeepSeek, or local Ollama / LM Studio).
   Sensitive data is masked before sending, the card shows exactly what is sent and where, and the

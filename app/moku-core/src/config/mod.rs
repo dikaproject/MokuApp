@@ -84,6 +84,7 @@ mod capture;
 mod claude;
 mod clipboard;
 mod control;
+mod dock;
 mod downloads;
 mod general;
 mod glance;
@@ -105,6 +106,7 @@ mod privacy;
 mod reminders;
 mod shelf;
 mod system;
+mod tasks;
 mod timer;
 mod today;
 mod update;
@@ -119,6 +121,7 @@ pub use capture::Capture;
 pub use claude::Claude;
 pub use clipboard::Clipboard;
 pub use control::Control;
+pub use dock::Dock;
 pub use downloads::Downloads;
 pub use general::{General, Language};
 pub use glance::Glance;
@@ -140,6 +143,7 @@ pub use privacy::Privacy;
 pub use reminders::Reminders;
 pub use shelf::Shelf;
 pub use system::System;
+pub use tasks::{Corner, Tasks};
 pub use timer::Timer;
 pub use today::{Today, Units};
 pub use update::Update;
@@ -192,6 +196,7 @@ pub struct Config {
     pub volume_osd: VolumeOsd,
     pub control: Control,
     pub today: Today,
+    pub tasks: Tasks,
     pub timer: Timer,
     pub clipboard: Clipboard,
     pub capture: Capture,
@@ -219,6 +224,7 @@ pub struct Config {
     pub ocr: Ocr,
     pub ai: Ai,
     pub phone: Phone,
+    pub dock: Dock,
 }
 
 impl Config {
@@ -241,6 +247,7 @@ impl Config {
             volume_osd: VolumeOsd::from_toml(g(VolumeOsd::SECTION), &mut w),
             control: Control::from_toml(g(Control::SECTION), &mut w),
             today: Today::from_toml(g(Today::SECTION), &mut w),
+            tasks: Tasks::from_toml(g(Tasks::SECTION), &mut w),
             timer: Timer::from_toml(g(Timer::SECTION), &mut w),
             clipboard: Clipboard::from_toml(g(Clipboard::SECTION), &mut w),
             capture: Capture::from_toml(g(Capture::SECTION), &mut w),
@@ -268,6 +275,7 @@ impl Config {
             ocr: Ocr::from_toml(g(Ocr::SECTION), &mut w),
             ai: Ai::from_toml(g(Ai::SECTION), &mut w),
             phone: Phone::from_toml(g(Phone::SECTION), &mut w),
+            dock: Dock::from_toml(g(Dock::SECTION), &mut w),
         };
         (c, w)
     }

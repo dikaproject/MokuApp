@@ -166,6 +166,24 @@ pub enum AppEvent {
     /// The pill went from the idle clock to an activity (`App::set_activity` with nothing else in the
     /// list). "Hide when idle" shows the island at once on this.
     ActivityStarted,
+    /// The focus cycle of the timer (`features/timer.rs`) moved on. The tasks feature follows it for
+    /// the task a focus is linked to.
+    Focus(FocusPhase),
+}
+
+/// Where the focus cycle is (`AppEvent::Focus`). Only a focus cycle reports; a plain countdown does
+/// not, except that starting one ends whatever cycle there was ([`FocusPhase::Stopped`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusPhase {
+    /// A work segment started or was resumed.
+    Work,
+    /// The work segment was paused.
+    Paused,
+    /// The work segment ended and the break started.
+    Break,
+    /// The cycle was reset, replaced by a plain countdown or switched off. (The break running out is
+    /// not this: the cycle is over, but the next "Mulai fokus" may still carry the task on.)
+    Stopped,
 }
 
 /// A background thread owned by the core: started when `enabled(config)` becomes true,
@@ -191,6 +209,7 @@ pub struct Registry {
     pub(crate) config: Vec<AppFn>,
     pub(crate) start: Vec<AppFn>,
     pub(crate) exit: Vec<AppFn>,
+    pub(crate) flush: Vec<AppFn>,
     pub(crate) events: Vec<EventFn>,
     pub(crate) messages: Vec<(u32, MessageFn)>,
     pub(crate) services: Vec<ServiceSpec>,
@@ -229,6 +248,13 @@ impl Registry {
     /// short (services then get ≤ 1 s in total to finish).
     pub fn on_exit(&mut self, f: AppFn) {
         self.exit.push(f);
+    }
+
+    /// Called after every flush the island draws (something marked it dirty and it is on screen), for a
+    /// feature with a window of its own that must draw again when its state did. Keep it cheap: it runs
+    /// as often as the island redraws.
+    pub fn on_flush(&mut self, f: AppFn) {
+        self.flush.push(f);
     }
 
     pub fn on_event(&mut self, f: EventFn) {

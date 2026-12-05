@@ -31,6 +31,10 @@ USAGE
               --kind shell + --agent say the command is a shell command line of that agent: the
               card then offers 'Selalu izinkan perintah ini' and applies the user's rules
   mokuctl todo add <text>
+              adds a task; the island reads the words: `@klien ~2j` is the client and the estimate
+              (`_` in the name is a space, `~90m` / `~1,5j` / `~2h` work too) and a time such as
+              `jam 3` or `besok 09:00` the reminder, e.g.
+              mokuctl todo add \"Revisi landing page @Studio_Rana ~2j jam 4\"
   mokuctl session --id <id> --state <state> [--agent claude|codex|gemini] [--project <p>]
               [--detail <d>] [--ts <ms>] [--stdin]
               agent session status (one pill per id); state: start | working | active |
@@ -487,6 +491,8 @@ mod tests {
         assert!(matches!(b(&["progress", "--title", "x", "--value", "30%"]).unwrap().0, Request::Notify { progress: Some(p), .. } if (p - 0.3).abs() < 1e-6));
         assert!(matches!(b(&["ask", "--title", "x", "--option", "Tolak", "--option", "Setujui"]).unwrap().0, Request::Ask { ref options, .. } if options.len() == 2));
         assert_eq!(b(&["todo", "add", "beli", "kopi"]).unwrap().0, Request::Todo { add: "beli kopi".into() });
+        // The words go to the island as typed: it reads `@klien ~2j` and the time (parsing stays island-side).
+        assert_eq!(b(&["todo", "add", "Revisi", "logo", "@Kopi_Senja", "~2j", "jam", "4"]).unwrap().0, Request::Todo { add: "Revisi logo @Kopi_Senja ~2j jam 4".into() });
         assert_eq!(b(&["debug", "open-tab", "today"]).unwrap().0, Request::Debug(DebugOp::OpenTab { id: "today".into() }));
         assert_eq!(b(&["debug", "click", "tab.media", "--json"]).unwrap().0, Request::Debug(DebugOp::Click { action: "tab.media".into() }));
         assert!(matches!(b(&["debug", "activity", "t", "50", "Timer", "--secs", "2"]).unwrap().0, Request::Debug(DebugOp::Activity { priority: 50, .. })));
@@ -607,5 +613,12 @@ mod tests {
         assert!(o.unwrap().starts_with("{\"type\":\"error\""));
         // mokuctl's own ask timeout → "timeout", exit 2.
         assert_eq!(render_ipc_error(&ask, &IpcError::Timeout, false), (Some("timeout".into()), None, 2));
+    }
+
+    #[test]
+    fn the_help_says_that_todo_add_reads_a_client_and_an_estimate() {
+        assert!(USAGE.contains("`@klien ~2j`"), "{USAGE}");
+        // The help lists the example with its quotes intact.
+        assert!(USAGE.contains(r#"mokuctl todo add "Revisi landing page @Studio_Rana ~2j jam 4""#));
     }
 }

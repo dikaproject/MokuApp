@@ -70,6 +70,14 @@ fn unix_now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
+/// The exchange rate the Hari ini chip holds right now, as `(base, quote, value)`: one `base` is
+/// worth `value` `quote`. For the launcher's currency conversion (v0.5), which only reads what is
+/// here and never makes a request of its own: `None` while the chip is off or the first answer has
+/// not come.
+pub(crate) fn known_rate(app: &App) -> Option<(String, String, f64)> {
+    app.state::<GlanceState>().rate.as_ref().map(|r| (r.base.clone(), r.quote.clone(), r.value))
+}
+
 fn on_config(app: &mut App) {
     let g = app.config().glance.clone();
     let t = app.config().today.clone();

@@ -466,7 +466,7 @@ pub fn read_line<R: Read>(r: &mut R, max: usize) -> Result<String, IpcError> {
 // ---- the pipe name ---------------------------------------------------------------------------
 
 /// FNV-1a over the data folder's normalised spelling, as 12 hex digits.
-fn short_hash(dir: &str) -> String {
+pub fn short_hash(dir: &str) -> String {
     let norm = dir.trim().replace('/', "\\").trim_end_matches('\\').to_lowercase();
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in norm.bytes() {

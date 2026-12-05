@@ -206,6 +206,13 @@ fn ceil_secs(d: Duration) -> u64 {
     (d.as_millis() as u64).div_ceil(1000)
 }
 
+/// What a focus *work* segment is doing, for `AppEvent::Focus`: [`FocusPhase::Work`] while it runs,
+/// [`FocusPhase::Paused`] while it is paused. `None` for a break, a plain countdown and an idle timer:
+/// the tasks feature only follows work.
+fn work_phase(cd: &Countdown) -> Option<FocusPhase> {
+    (cd.active && cd.kind == Kind::Focus && cd.stage == Stage::Work).then(|| if cd.running() { FocusPhase::Work } else { FocusPhase::Paused })
+}
+
 /// A stopwatch counting up.
 #[derive(Clone, Debug, Default)]
 pub struct Stopwatch {
@@ -338,6 +345,7 @@ fn stop_all(app: &mut App) {
     publish(app);
     app.clear_activity("timer.done");
     app.set_focus_hold(false);
+    app.emit(AppEvent::Focus(FocusPhase::Stopped));
 }
 
 fn hold_wanted(app: &App) -> bool {
@@ -360,6 +368,8 @@ fn on_action(app: &mut App, ev: &ActionEvent) {
                 app.clear_activity("timer.done");
                 app.state_mut::<TimerState>().cd.start_countdown(now, Duration::from_secs(secs.clamp(1, MAX_SECS)));
                 changed(app);
+                // Whatever focus cycle there was is replaced.
+                app.emit(AppEvent::Focus(FocusPhase::Stopped));
             }
         }
         "focus" => {
@@ -368,19 +378,27 @@ fn on_action(app: &mut App, ev: &ActionEvent) {
             app.clear_activity("timer.done");
             app.state_mut::<TimerState>().cd.start_focus(now, work, brk);
             changed(app);
+            app.emit(AppEvent::Focus(FocusPhase::Work));
         }
         "toggle" => {
             let cd = &mut app.state_mut::<TimerState>().cd;
-            if cd.running() {
+            let was = cd.running();
+            if was {
                 cd.pause(now);
             } else {
                 cd.resume(now);
             }
+            // Only a work segment is reported: a paused break has no task on it.
+            let phase = (cd.running() != was).then(|| work_phase(cd)).flatten();
             changed(app);
+            if let Some(p) = phase {
+                app.emit(AppEvent::Focus(p));
+            }
         }
         "reset" => {
             app.state_mut::<TimerState>().cd.reset();
             changed(app);
+            app.emit(AppEvent::Focus(FocusPhase::Stopped));
         }
         "hold" => set_hold_pref(app, !hold_wanted(app)),
         "sw_toggle" => {
@@ -473,6 +491,7 @@ fn on_tick(app: &mut App) {
             let sub = tr_s(format!("Istirahat {mins} mnt dimulai"), format!("{mins} min break starts"));
             done_alert(app, tr("Fokus selesai", "Focus done").to_string(), sub, false);
             changed(app);
+            app.emit(AppEvent::Focus(FocusPhase::Break));
         }
         Some(Event::BreakDone) => {
             done_alert(app, tr("Istirahat selesai", "Break over").to_string(), tr("Siap fokus lagi?", "Ready to focus again?").to_string(), true);
@@ -765,6 +784,26 @@ mod tests {
         assert!(!c.active && !c.running());
         assert_eq!(c.completed, 1);
         assert_eq!(c.tick(t0 + 99 * MIN), None);
+    }
+
+    #[test]
+    fn only_a_focus_work_segment_is_reported_to_the_tasks() {
+        let t0 = Instant::now();
+        let mut c = Countdown::idle();
+        assert_eq!(work_phase(&c), None, "idle");
+        c.start_focus(t0, 25 * MIN, 5 * MIN);
+        assert_eq!(work_phase(&c), Some(FocusPhase::Work));
+        c.pause(t0 + MIN);
+        assert_eq!(work_phase(&c), Some(FocusPhase::Paused));
+        c.resume(t0 + 2 * MIN);
+        assert_eq!(work_phase(&c), Some(FocusPhase::Work));
+        // The break (running or paused) has no task on it; neither has a plain countdown.
+        assert_eq!(c.tick(t0 + 30 * MIN), Some(Event::FocusDone));
+        assert_eq!(work_phase(&c), None);
+        c.pause(t0 + 31 * MIN);
+        assert_eq!(work_phase(&c), None);
+        c.start_countdown(t0, 5 * MIN);
+        assert_eq!(work_phase(&c), None);
     }
 
     #[test]

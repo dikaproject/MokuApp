@@ -5,6 +5,7 @@
 //! * `persist.rs`  – load / save through the core's atomic writer
 //! * `app.rs`      – the callbacks behind the window (debounced save, autostart, wipe, onboarding)
 //! * `autostart.rs`, `data.rs`, `system.rs` – registry Run key, "delete all data", Windows helpers
+//! * `quit.rs`     – ends the process shortly after the window was closed, whatever the event loop does
 //! * `ui/*.slint`  – the window (sidebar + 17 pages in 4 groups) and the 6-step onboarding
 //!
 //! Flags (for testing): `--section <umum|island|tampilan|pintasan|fitur|musik|hariini|ibadah|fokus|alat|
@@ -33,6 +34,7 @@ mod persist;
 mod placement_page;
 mod power;
 mod q_page;
+mod quit;
 mod search;
 mod search_index;
 mod system;
